@@ -1,0 +1,481 @@
+package com.matazonic.mobile
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioMixerAttributes
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlinx.coroutines.launch
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import androidx.media3.common.Player as M3
+
+/** ReplayGain as a volume from 0 to 1, never loud enough to clip. */
+fun gainVolume(db: Double?, peak: Double?): Float {
+    var v = 10.0.pow((db ?: 0.0) / 20.0)
+    if (peak != null && peak > 0) v = min(v, 1.0 / peak)
+    return v.toFloat().coerceIn(0.05f, 1f)
+}
+
+/** What's really happening to the sound right now, for the Audio and About pages. */
+object Sound {
+    var input by mutableStateOf("")
+    var decoder by mutableStateOf("")
+    var output by mutableStateOf("")
+    var usb by mutableStateOf("")
+    /** Why the last thing wouldn't play, in plain words. */
+    @Volatile var problem = ""
+    /** True while a book that failed is being given another go. */
+    @Volatile var recovering = false
+
+    /** Plain words for the person, and exact ones for the About page. */
+    fun explain(e: Throwable): Pair<String, String> {
+        val all = generateSequence(e) { it.cause }.take(8).toList()
+        val code = all.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        val name = (e as? androidx.media3.common.PlaybackException)?.errorCodeName.orEmpty()
+        val words = when {
+            all.any { it is OutOfMemoryError } -> "The phone ran out of memory opening it."
+            code == 404 -> "The file isn't on the server any more."
+            code != null -> "The server replied $code."
+            all.any { it is java.io.FileNotFoundException } -> "The file is missing."
+            all.any { it is java.net.SocketTimeoutException } -> "The server took too long to answer."
+            all.any { it is androidx.media3.common.ParserException } || "DECOD" in name -> "The phone can't read this file."
+            else -> "Check your connection."
+        }
+        return words to (listOf(name) + all.map { it.javaClass.simpleName } + listOfNotNull(code?.toString())).filter { it.isNotBlank() }.joinToString(" › ")
+    }
+
+    /** Where the sound is coming out: the phone's speaker, headphones, a USB DAC… */
+    fun device(ctx: Context): String {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val all = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val d = if (Build.VERSION.SDK_INT >= 33) runCatching {
+            am.getAudioDevicesForAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()).firstOrNull()
+        }.getOrNull() else null
+        val pick = d ?: listOf(AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+            .firstNotNullOfOrNull { t -> all.firstOrNull { it.type == t } }
+        return when (pick?.type) {
+            AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> "USB: ${pick.productName}"
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth: ${pick.productName}"
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Wired headphones"
+            else -> "Phone speaker"
+        }
+    }
+
+    fun usbDac(ctx: Context): AudioDeviceInfo? = (ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        .firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+}
+
+/** Runs the sound engine inside the player. */
+@androidx.annotation.OptIn(UnstableApi::class)
+class EffectsProcessor : BaseAudioProcessor() {
+    @Volatile var settings = DspSettings()
+    private var using: DspSettings? = null
+    private var dsp: Dsp? = null
+
+    override fun onConfigure(input: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
+        if (input.encoding == C.ENCODING_PCM_16BIT && input.channelCount in 1..2) input else AudioProcessor.AudioFormat.NOT_SET
+
+    override fun onFlush() { using = null }
+    override fun onReset() { using = null; dsp = null }
+
+    override fun queueInput(input: ByteBuffer) {
+        val size = input.remaining()
+        if (size == 0) return
+        val out = replaceOutputBuffer(size)
+        val s = settings
+        if (s.idle) { out.put(input); out.flip(); return }
+        if (s !== using) { using = s; dsp = Dsp(inputAudioFormat.sampleRate, s) }
+        val d = dsp!!
+        input.order(ByteOrder.nativeOrder())
+        fun pcm(v: Double) = (v * 32768).roundToInt().coerceIn(-32768, 32767).toShort()
+        if (inputAudioFormat.channelCount == 2) while (input.remaining() >= 4) {
+            d.l = input.short / 32768.0; d.r = input.short / 32768.0; d.run()
+            out.putShort(pcm(d.l)); out.putShort(pcm(d.r))
+        } else while (input.remaining() >= 2) {
+            d.l = input.short / 32768.0; d.r = d.l; d.run()
+            out.putShort(pcm((d.l + d.r) / 2))
+        }
+        input.position(input.limit())
+        out.flip()
+    }
+}
+
+/** Streamed songs kept on the phone, so playing them again uses no data. */
+@androidx.annotation.OptIn(UnstableApi::class)
+object StreamCache {
+    private val dir get() = File(Session.app.cacheDir, "stream")
+    private var cache: SimpleCache? = null
+
+    @Synchronized fun open(): SimpleCache? {
+        val mb = Session.prefs.streamCacheMb
+        if (mb <= 0) return null
+        return cache ?: SimpleCache(dir, LeastRecentlyUsedCacheEvictor(mb * 1024L * 1024L), StandaloneDatabaseProvider(Session.app)).also { cache = it }
+    }
+
+    @Synchronized fun close() { runCatching { cache?.release() }; cache = null }
+    fun size(): Long = dir.walk().filter { it.isFile }.sumOf { it.length() }
+    @Synchronized fun wipe() { val c = cache; if (c != null) c.keys.toList().forEach { runCatching { c.removeResource(it) } } else SimpleCache.delete(dir, StandaloneDatabaseProvider(Session.app)) }
+
+    fun isMusic(u: Uri) = u.path?.contains("/rest/stream") == true
+    fun key(u: Uri) = "song:${Session.prefs.user}:${u.getQueryParameter("id")}:${u.getQueryParameter("maxBitRate") ?: 0}:${u.getQueryParameter("timeOffset") ?: 0}"
+}
+
+/** Sends songs through the cache and everything else (audiobooks, files) straight through. */
+@androidx.annotation.OptIn(UnstableApi::class)
+private class PickSource(private val cached: DataSource?, private val plain: DataSource) : DataSource {
+    private var now: DataSource = plain
+    override fun open(spec: DataSpec): Long { now = if (cached != null && StreamCache.isMusic(spec.uri)) cached else plain; return now.open(spec) }
+    override fun read(b: ByteArray, off: Int, len: Int) = now.read(b, off, len)
+    override fun getUri() = now.uri
+    override fun getResponseHeaders(): Map<String, List<String>> = now.responseHeaders
+    override fun close() = now.close()
+    override fun addTransferListener(l: TransferListener) { cached?.addTransferListener(l); plain.addTransferListener(l) }
+}
+
+/** Keeps the music going in the background and runs the notification, lock screen and headphone buttons. */
+@androidx.annotation.OptIn(UnstableApi::class)
+class PlaybackService : MediaSessionService() {
+    companion object {
+        /** The running player, for moving the sound to another device and back. */
+        var live: PlaybackService? = null
+            private set
+    }
+    private var session: MediaSession? = null
+    /** Stands in for the phone's own player while casting. */
+    private var cast: CastPlayer? = null
+    private var link: CastLink? = null
+    private val deck: M3 get() = cast ?: exo
+    private var awake: android.os.PowerManager.WakeLock? = null
+    private var wifi: android.net.wifi.WifiManager.WifiLock? = null
+    private lateinit var prefs: Prefs
+    private lateinit var exo: ExoPlayer
+    private val effects = EffectsProcessor()
+    private val handler = Handler(Looper.getMainLooper())
+    private var gain = 1f
+    /** Fade for pausing and resuming: moves towards rampTo. */
+    private var ramp = 1f
+    private var rampTo = 1f
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+        handler.post {
+            when (k) {
+                "hiRes", "bitPerfect", "buffer", "streamCache" -> rebuild()
+                "mixOthers" -> exo.setAudioAttributes(attributes, !prefs.mixWithOthers)
+                "unplug" -> exo.setHandleAudioBecomingNoisy(prefs.pauseUnplugged)
+                "bookSpeed", "musicSpeed", "musicPitch", "skipSilence", "replayGain", "rgPreamp", "rgFallback" -> applyItem()
+                in soundKeys -> applySound()
+            }
+        }
+    }
+    private val soundKeys = setOf("eqOn", "eqGains", "eqPreamp", "eqRoom", "hpOn", "hpEq", "bass", "treble", "boost", "width", "crossfeed", "balance", "mono", "night", "limiter")
+    private val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+
+    override fun onCreate() {
+        super.onCreate()
+        Session.ready(this)
+        prefs = Session.prefs
+        exo = build()
+        live = this
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).putExtra("player", true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        session = MediaSession.Builder(this, FadingPlayer(exo)).setSessionActivity(open)
+            // Notification artwork goes through the same signed-in connection as everything else.
+            .setBitmapLoader(androidx.media3.session.CacheBitmapLoader(androidx.media3.datasource.DataSourceBitmapLoader(com.google.common.util.concurrent.MoreExecutors.listeningDecorator(java.util.concurrent.Executors.newSingleThreadExecutor()), DefaultDataSource.Factory(this, OkHttpDataSource.Factory(Subsonic.http)))))
+            .setCallback(object : MediaSession.Callback {
+                // Headphone and car buttons: in a book they skip a little, even when it's all one file.
+                override fun onMediaButtonEvent(s: MediaSession, c: MediaSession.ControllerInfo, intent: Intent): Boolean {
+                    val k = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java) ?: return false
+                    val by = when (k.keyCode) { android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> prefs.skipForward; android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> -prefs.skipBack; else -> return false }
+                    if (!inBook()) return false
+                    if (k.action == android.view.KeyEvent.ACTION_DOWN && k.repeatCount == 0) skipInBook(by)
+                    return true
+                }
+                override fun onAddMediaItems(s: MediaSession, c: MediaSession.ControllerInfo, items: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> =
+                    Futures.immediateFuture(items.map { it.buildUpon().setUri(it.requestMetadata.mediaUri).build() }.toMutableList())
+            }).build()
+        prefs.listen(prefListener)
+    }
+
+    private fun build(): ExoPlayer {
+        val direct = prefs.bitPerfect
+        val hiRes = prefs.hiRes && !direct
+        val http = OkHttpDataSource.Factory(Subsonic.http)
+        val source = DataSource.Factory {
+            val cached = runCatching { StreamCache.open() }.getOrNull()?.let { c ->
+                CacheDataSource.Factory().setCache(c).setUpstreamDataSourceFactory(http).setCacheKeyFactory { StreamCache.key(it.uri) }.setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR).createDataSource()
+            }
+            PickSource(cached, DefaultDataSource(this, http.createDataSource()))
+        }
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context).setEnableFloatOutput(hiRes).setEnableAudioTrackPlaybackParams(hiRes).setAudioProcessors(arrayOf(effects)).build()
+        }
+        val ms = prefs.buffer.coerceIn(15, 300) * 1000
+        val p = ExoPlayer.Builder(this, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(source))
+            // Capped at 64 MB, so a long buffer of hi-res music can't run the phone out of memory.
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(ms, ms, 1500, 3000).setTargetBufferBytes(64 * 1024 * 1024).build())
+            .setAudioAttributes(attributes, !prefs.mixWithOthers)
+            .setHandleAudioBecomingNoisy(prefs.pauseUnplugged)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setSeekBackIncrementMs(prefs.skipBack * 1000L).setSeekForwardIncrementMs(prefs.skipForward * 1000L)
+            .build()
+        p.addListener(object : M3.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = applyItem()
+            override fun onPlayerError(e: androidx.media3.common.PlaybackException) = recover(p, e)
+            override fun onPlaybackStateChanged(state: Int) { if (state == M3.STATE_READY) Sound.recovering = false }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { applyVolume(); if (isPlaying) { handler.removeCallbacks(tick); handler.post(tick) } }
+        })
+        p.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioInputFormatChanged(t: AnalyticsListener.EventTime, f: Format, d: DecoderReuseEvaluation?) {
+                val kind = f.sampleMimeType?.substringAfter('/')?.removePrefix("x-")?.uppercase().orEmpty().replace("MP4A-LATM", "AAC").replace("MPEG", "MP3")
+                Sound.input = listOfNotNull(kind, "${f.sampleRate / 1000.0} kHz".replace(".0 ", " "), if (f.channelCount == 1) "mono" else null).joinToString(" · ")
+                directUsb(f.sampleRate)
+            }
+            override fun onAudioDecoderInitialized(t: AnalyticsListener.EventTime, name: String, at: Long, took: Long) { Sound.decoder = name }
+            override fun onAudioTrackInitialized(t: AnalyticsListener.EventTime, c: AudioSink.AudioTrackConfig) {
+                Sound.output = (if (c.encoding == C.ENCODING_PCM_FLOAT) "32-bit float" else "16-bit") + " · ${c.sampleRate / 1000.0} kHz".replace(".0 ", " ")
+            }
+        })
+        exo = p
+        applySound()
+        return p
+    }
+
+    /** Some settings only take hold in a new player, so swap it without losing your place. */
+    private fun rebuild() {
+        val old = exo
+        val items = (0 until old.mediaItemCount).map(old::getMediaItemAt)
+        val i = old.currentMediaItemIndex; val at = old.currentPosition; val play = old.playWhenReady
+        val shuffle = old.shuffleModeEnabled; val repeat = old.repeatMode
+        old.release()
+        StreamCache.close()
+        val p = build()
+        p.shuffleModeEnabled = shuffle; p.repeatMode = repeat
+        if (items.isNotEmpty()) { p.setMediaItems(items, i.coerceIn(0, items.lastIndex), at); p.prepare(); p.playWhenReady = play }
+        if (cast == null) session?.player = FadingPlayer(p)
+    }
+
+    // ---------------------------------------------------------------- casting
+    /** Hands the queue to a TV or speaker and stops the sound here. */
+    fun castTo(d: CastDevice) {
+        val from = deck
+        // In the order it's really playing, so a shuffled queue carries on the same.
+        val tl = from.currentTimeline
+        val order = if (from === exo && from.shuffleModeEnabled) generateSequence(tl.getFirstWindowIndex(true).takeIf { it != C.INDEX_UNSET }) { i -> tl.getNextWindowIndex(i, M3.REPEAT_MODE_OFF, true).takeIf { it != C.INDEX_UNSET } }.toList() else (0 until from.mediaItemCount).toList()
+        val items = cast?.items() ?: order.map(from::getMediaItemAt)
+        if (items.isEmpty()) return
+        val index = cast?.where()?.first ?: order.indexOf(from.currentMediaItemIndex).coerceAtLeast(0)
+        val pos = cast?.where()?.second ?: if (inBook()) from.currentPosition else Player.position
+        val play = from.playWhenReady; val repeat = from.repeatMode
+        val to: CastLink = if (d.tv) TvLink(d) else {
+            val ip = Cast.localIp() ?: run { Player.toast = "Connect to your Wi-Fi first"; return }
+            SpeakerLink(d, runCatching { Relay(ip) }.getOrElse { Player.toast = "Couldn't get ready to cast"; return })
+        }
+        letGo(tellThem = true)
+        Cast.active = d
+        Player.moved()
+        val p = CastPlayer(to, d.name, items, index, pos, play, repeat) { why -> handler.post { if (link === to) Cast.lost(why) } }
+        link = to; cast = p
+        session?.player = Deck(p)
+        exo.stop(); exo.clearMediaItems()
+        stayAwake(true)
+    }
+
+    /** Brings the queue back to the phone. */
+    fun castBack(play: Boolean, tellThem: Boolean) {
+        val c = cast ?: return
+        val items = c.items(); val (index, pos) = c.where()
+        val on = play && c.playWhenReady; val repeat = c.repeatMode
+        exo.shuffleModeEnabled = false; exo.repeatMode = repeat
+        if (items.isNotEmpty()) { exo.setMediaItems(items, index, pos); exo.prepare(); exo.playWhenReady = on }
+        session?.player = FadingPlayer(exo)
+        letGo(tellThem)
+        applyItem()
+        handler.postDelayed({ if (cast == null) Player.returned(pos, on) }, 250)
+    }
+
+    private fun letGo(tellThem: Boolean) {
+        val c = cast ?: return; val l = link
+        cast = null; link = null; Cast.active = null
+        // The relay has to outlive the "stop", or a speaker can sit there trying to reach it.
+        kotlinx.coroutines.MainScope().launch { if (tellThem) runCatching { kotlinx.coroutines.withTimeout(4000) { l?.stop() } }; c.release() }
+        stayAwake(false)
+    }
+
+    /** A speaker gets its sound through this phone, so neither the phone nor its Wi-Fi may doze off. */
+    private fun stayAwake(on: Boolean) = runCatching {
+        if (on) {
+            if (awake == null) awake = (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "matazonic:cast").apply { setReferenceCounted(false) }
+            @Suppress("DEPRECATION")
+            if (wifi == null) wifi = (applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "matazonic:cast").apply { setReferenceCounted(false) }
+            awake?.acquire(12 * 60 * 60 * 1000L); wifi?.acquire()
+        } else { awake?.takeIf { it.isHeld }?.release(); wifi?.takeIf { it.isHeld }?.release() }
+    }
+
+    private fun applySound() {
+        effects.settings = if (prefs.bitPerfect) DspSettings() else Eq.settings(prefs)
+        applyVolume()
+    }
+
+    /** Speed, pitch, silence and levelling, which depend on what's playing. */
+    private fun applyItem() {
+        val item = exo.currentMediaItem
+        val book = item?.mediaId?.startsWith("abs:") == true
+        exo.playbackParameters = if (book) PlaybackParameters(prefs.bookSpeed) else PlaybackParameters(prefs.musicSpeed.coerceIn(25, 300) / 100f, 2f.pow(prefs.musicPitch / 12f))
+        exo.skipSilenceEnabled = prefs.skipSilence == "all" || (book && prefs.skipSilence == "books")
+        val x = item?.mediaMetadata?.extras
+        fun d(k: String) = x?.getDouble(k, Double.NaN)?.takeIf { !it.isNaN() }
+        val album = item?.mediaMetadata?.albumTitle?.toString()
+        fun sameAlbum(i: Int) = i in 0 until exo.mediaItemCount && exo.getMediaItemAt(i).mediaMetadata.albumTitle?.toString() == album
+        val byAlbum = prefs.replayGain == "album" || (prefs.replayGain == "auto" && !exo.shuffleModeEnabled && album != null && (sameAlbum(exo.currentMediaItemIndex - 1) || sameAlbum(exo.currentMediaItemIndex + 1)))
+        val db = if (byAlbum) d("ag") ?: d("tg") else d("tg") ?: d("ag")
+        val peak = if (byAlbum) d("ap") ?: d("tp") else d("tp") ?: d("ap")
+        gain = if (book || prefs.replayGain == "off") 1f else gainVolume(if (db != null) db + prefs.rgPreamp else prefs.rgFallback.toDouble(), peak)
+        applyVolume()
+    }
+
+    private fun applyVolume() {
+        if (prefs.bitPerfect) { exo.volume = 1f; return }
+        var v = gain * ramp
+        val book = exo.currentMediaItem?.mediaId?.startsWith("abs:") == true
+        val fade = prefs.fade * 1000f
+        if (fade > 0 && !book && exo.isPlaying) {
+            v *= (exo.currentPosition / fade).coerceIn(0f, 1f)
+            val left = exo.duration - exo.currentPosition
+            if (exo.duration > 0 && exo.hasNextMediaItem()) v *= (left / fade).coerceIn(0f, 1f)
+        }
+        val sleep = Player.sleepAt
+        if (sleep != null && prefs.sleepFade) v *= ((sleep - System.currentTimeMillis()) / 30_000f).coerceIn(0f, 1f)
+        exo.volume = v.coerceIn(0f, 1f)
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (ramp != rampTo) ramp = if (rampTo > ramp) min(rampTo, ramp + 0.12f) else (ramp - 0.12f).coerceAtLeast(rampTo)
+            if (rampTo == 0f && (ramp == 0f || !exo.isPlaying)) { exo.pause(); rampTo = 1f; ramp = 1f }
+            applyVolume()
+            if (exo.isPlaying) handler.postDelayed(this, if (ramp != rampTo) 30 else if (prefs.fade > 0 || Player.sleepAt != null) 60 else 500)
+        }
+    }
+
+    private var tries = 0
+    private var lastTry = 0L
+    /** A book that fails gets two more goes from the same place, like closing and reopening the app would. */
+    private fun recover(p: ExoPlayer, e: androidx.media3.common.PlaybackException) {
+        val (words, exact) = Sound.explain(e)
+        Sound.problem = words
+        prefs.lastProblem = "${java.time.LocalDateTime.now().withNano(0)} · ${if (inBook()) "book" else "song"} · $exact"
+        val t = android.os.SystemClock.elapsedRealtime()
+        if (t - lastTry > 60_000) tries = 0
+        if (!inBook() || tries >= 2) { Sound.recovering = false; return }
+        tries++; lastTry = t; Sound.recovering = true
+        // A very long book needs a lot of memory to open, so hand back what the pictures were using.
+        if (generateSequence<Throwable>(e) { it.cause }.take(8).any { it is OutOfMemoryError }) coil.Coil.imageLoader(this).memoryCache?.clear()
+        handler.postDelayed({ if (exo === p && p.playerError != null) p.prepare() }, 1000L * tries)
+    }
+    private fun inBook() = deck.currentMediaItem?.mediaId?.startsWith("abs:") == true
+    private fun skipInBook(seconds: Int) {
+        val starts = (0 until deck.mediaItemCount).map { deck.getMediaItemAt(it).mediaMetadata.extras?.getDouble("start") ?: 0.0 }
+        val (i, ms) = bookTarget(starts, deck.currentMediaItemIndex, deck.currentPosition, seconds)
+        // Never past the end of the file that's open, so one press can't finish the book.
+        val end = deck.duration
+        deck.seekTo(i, if (i == deck.currentMediaItemIndex && end > 0) ms.coerceAtMost((end - 1000).coerceAtLeast(0)) else ms)
+    }
+    private open inner class Deck(p: M3) : ForwardingPlayer(p) {
+        // Lock screen, notification and watch: in a book these skip a little instead of jumping to the start of the file.
+        override fun seekToPrevious() { if (inBook()) skipInBook(-prefs.skipBack) else super.seekToPrevious() }
+        override fun seekToPreviousMediaItem() { if (inBook()) skipInBook(-prefs.skipBack) else super.seekToPreviousMediaItem() }
+        override fun seekToNext() { if (inBook()) skipInBook(prefs.skipForward) else super.seekToNext() }
+        override fun seekToNextMediaItem() { if (inBook()) skipInBook(prefs.skipForward) else super.seekToNextMediaItem() }
+    }
+    /** Softens pausing and resuming, when that's switched on. */
+    private inner class FadingPlayer(p: ExoPlayer) : Deck(p) {
+        private fun soft() = prefs.fadePause && !prefs.bitPerfect
+        private fun kick() { handler.removeCallbacks(tick); handler.post(tick) }
+        override fun pause() { if (soft() && exo.isPlaying) { rampTo = 0f; kick() } else super.pause() }
+        override fun play() { if (soft()) { if (!exo.isPlaying) ramp = 0f; rampTo = 1f; kick() }; super.play() }
+        override fun setPlayWhenReady(on: Boolean) = if (on) play() else pause()
+    }
+
+    /** Android 14's bit-perfect mode: hands the DAC exactly what's in the file, when the DAC accepts that rate. */
+    private fun directUsb(rate: Int) {
+        if (Build.VERSION.SDK_INT < 34) { Sound.usb = ""; return }
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val attr = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build()
+        val dac = Sound.usbDac(this)
+        if (dac == null) { Sound.usb = ""; return }
+        runCatching {
+            if (!prefs.bitPerfect) { am.clearPreferredMixerAttributes(attr, dac); Sound.usb = ""; return }
+            val match = am.getSupportedMixerAttributes(dac).firstOrNull {
+                it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT && it.format.sampleRate == rate && it.format.encoding == AudioFormat.ENCODING_PCM_16BIT
+            }
+            Sound.usb = when {
+                match == null -> "This DAC or phone doesn't offer bit-perfect at ${rate / 1000.0} kHz"
+                am.setPreferredMixerAttributes(attr, dac, match) -> "Bit-perfect · 16-bit · ${rate / 1000.0} kHz"
+                else -> "Android turned bit-perfect mode down"
+            }
+        }.onFailure { Sound.usb = "Bit-perfect mode isn't available here" }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val p = session?.player
+        if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf()
+    }
+
+    override fun onDestroy() {
+        prefs.unlisten(prefListener)
+        letGo(tellThem = false); live = null
+        handler.removeCallbacksAndMessages(null)
+        session?.release(); exo.release()
+        session = null
+        StreamCache.close()
+        super.onDestroy()
+    }
+}

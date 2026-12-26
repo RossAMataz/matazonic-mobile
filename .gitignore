@@ -1,0 +1,16 @@
+build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+local.properties
+.idea/
+*.iml
+
+# Signing: NEVER commit these
+*.jks
+*.keystore
+keystore.properties
+
+# Private server addresses for the friends build: NEVER commit
+private.properties

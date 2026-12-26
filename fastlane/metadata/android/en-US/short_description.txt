@@ -1,0 +1,1 @@
+Music and audiobook player for your own Navidrome and Audiobookshelf servers

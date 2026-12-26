@@ -1,0 +1,337 @@
+package com.matazonic.mobile
+
+import android.app.Application
+import android.content.ComponentName
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.core.app.ApplicationProvider
+import com.github.takahirom.roborazzi.captureRoboImage
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.util.Collections
+
+/** Runs the real screens against a pretend Navidrome and Audiobookshelf, and saves pictures of them. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w412dp-h915dp-xhdpi", application = Application::class)
+class ScreensTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+    private val server = MockWebServer()
+    private val asked = Collections.synchronizedList(mutableListOf<String>())
+    private val art = File("src/main/res/drawable-nodpi").listFiles()!!.filter { it.name.startsWith("mix_") }.sorted()
+
+    private fun album(i: Int) = """{"id":"al$i","name":"Test Album $i","artist":"Test Artist $i","coverArt":"al-$i","year":${1980 + i},"artistId":"ar$i","songCount":3}"""
+    private fun song(i: Int) = """{"id":"s$i","title":"Test Song $i","artist":"Test Artist","album":"Test Album 1","coverArt":"al-1","duration":${180 + i},"track":$i,"suffix":"flac","bitRate":900,"albumId":"al1","artistId":"ar1"}"""
+    private fun list(n: Int, f: (Int) -> String) = (1..n).joinToString(",", "[", "]") { f(it) }
+    private fun book(i: Int, title: String) = """{"id":"b$i","mediaType":"book","media":{"duration":40000,"metadata":{"title":"$title","authorName":"Test Author $i"}}}"""
+    private var finishedSome = false
+    private var emptyYear = false
+    private var mixedQuality = false
+    private val chart get() = (listOf("Dracula" to "Bram Stoker", "Frankenstein" to "Test Author 3", "A Test Book With Quite a Long Name (Unabridged)" to "Someone New") + (4..25).map { "Chart Book $it" to if (it == 14) "Test Author 2" else "Chart Author $it" })
+        .mapIndexed { i, (t, a) -> """{"id":"c$i","name":"$t","artistName":"$a","releaseDate":"2026-11-05","artworkUrl100":"${url()}/items/${i + 10}/cover/100x100bb.png","url":"https://books.apple.com/x","genres":[{"name":"Horror"},{"name":"Audiobooks"}]}""" }.joinToString(",", """{"feed":{"results":[""", "]}}")
+    private val books = listOf("Dracula", "The War of the Worlds", "Treasure Island", "Frankenstein")
+
+    private fun reply(path: String): String? {
+        fun sub(x: String) = """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.54.3 (abc)"$x}}"""
+        return when {
+            path == "/status" -> """{"serverVersion":"2.17.5"}"""
+            "/rest/getArtists" in path -> sub(""","artists":{"index":[{"name":"T","artist":[{"id":"ar1","name":"Test Artist","albumCount":3}]}]}""")
+            "/rest/getArtist?" in path -> sub(""","artist":{"id":"ar1","name":"Test Artist","album":${list(5, ::album)}}""")
+            "/rest/ping" in path -> if ("u=bad" in path) """{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}""" else sub("")
+            "/rest/getMusicFolders" in path -> sub(""","musicFolders":{"musicFolder":[{"id":"1","name":"Celtic"},{"id":"2","name":"Dance Collection"},{"id":"3","name":"Hi Res"},{"id":"4","name":"Soundtracks"},{"id":"5","name":"Xmas"}]}""")
+            "/rest/getAlbumList2" in path -> sub(""","albumList2":{"album":${if ("offset=0" in path) list(12, ::album) else "[]"}}""")
+            "/rest/getGenres" in path -> sub(""","genres":{"genre":[{"value":"Rock","albumCount":90},{"value":"Metal","albumCount":50},{"value":"Electronic","albumCount":30}]}""")
+            "/rest/getAlbum?" in path && mixedQuality -> {
+                val n = path.substringAfter("&id=al").substringBefore("&").toInt()
+                val (bits, rate) = listOf(24 to 96000, 24 to 48000, 16 to 44100)[(n - 1) % 3]
+                sub(""","album":${album(n).dropLast(1)},"song":${list(3) { song(it).dropLast(1) + ""","bitDepth":$bits,"samplingRate":$rate}""" }}}""")
+            }
+            "/rest/getAlbum?" in path -> sub(""","album":${album(1).dropLast(1)},"song":${list(9, ::song)}}""")
+            "/rest/getPlaylists" in path -> sub(""","playlists":{"playlist":[{"id":"p1","name":"Test Playlist","songCount":4,"coverArt":"al-2"}]}""")
+            "/rest/search3" in path -> sub(""","searchResult3":{"artist":[{"id":"ar1","name":"Test Artist"}],"album":${list(4, ::album)},"song":${list(5, ::song)}}""")
+            path.startsWith("/api/libraries?") || path == "/api/libraries" -> """{"libraries":[{"id":"l1","name":"Books","mediaType":"book"},{"id":"l2","name":"Podcasts","mediaType":"podcast"}]}"""
+            "/api/me/items-in-progress" in path -> """{"libraryItems":[${books.mapIndexed { i, t -> book(i, t) }.joinToString(",")}]}"""
+            path == "/api/me/listening-stats" -> {
+                val t = java.time.LocalDate.now()
+                val days = listOf(0, 1, 2, 4, 5, 40, 41, 42, 43, 80, 120, 150, 200, 260, 300).joinToString(",") { "\"${t.minusDays(it.toLong())}\":${3000 + it * 97 % 9000}" }
+                """{"totalTime":1250000,"days":{$days},"items":{"b0":{"id":"b0","timeListening":90000,"mediaMetadata":{"title":"Dracula","authors":[{"name":"Bram Stoker"}]}},"b2":{"id":"b2","timeListening":30000,"mediaMetadata":{"title":"Treasure Island","authors":[{"name":"R. L. Stevenson"}]}}}}"""
+            }
+            "/api/me/stats/year/" in path -> if (emptyYear) """{"totalListeningTime":0}""" else """{"totalListeningTime":642000,"numBooksListened":7,"topAuthors":[{"name":"Bram Stoker","time":90000},{"name":"H. G. Wells","time":61000},{"name":"Mary Shelley","time":30000}],"topGenres":[{"genre":"Horror","time":120000},{"genre":"Adventure","time":60000}],"mostListenedNarrator":{"name":"Test Reader","time":88000},"mostListenedMonth":{"month":10,"time":90000},"numBooksFinished":3,"finishedBooksWithCovers":["b0"],"booksWithCovers":["b1","b3"]}"""
+            path == "/api/items/batch/get" -> """{"libraryItems":[${books.mapIndexed { i, t -> book(i, t) }.joinToString(",")}]}"""
+            path == "/api/me" && finishedSome -> { val now = System.currentTimeMillis(); """{"mediaProgress":[{"libraryItemId":"b0","isFinished":true,"finishedAt":$now,"duration":56000,"episodeId":null},{"libraryItemId":"b1","isFinished":true,"finishedAt":${now - 86400000L},"duration":24000,"episodeId":null},{"libraryItemId":"b2","isFinished":true,"finishedAt":${now - 172800000L},"duration":25000,"episodeId":null},{"libraryItemId":"pod","isFinished":true,"finishedAt":$now,"episodeId":"e1"}]}""" }
+            path == "/api/me" -> """{"mediaProgress":[{"libraryItemId":"b0","progress":0.44,"duration":56000,"currentTime":24800},{"libraryItemId":"b1","progress":0.66,"duration":24000,"currentTime":15900},{"libraryItemId":"b2","progress":0.28,"duration":25000,"currentTime":7000}],"bookmarks":[]}"""
+            "/recent-episodes" in path -> """{"episodes":[{"id":"e1","libraryItemId":"pod","title":"Test Episode","duration":2880,"podcast":{"metadata":{"title":"Test Podcast"}}}]}"""
+            "/api/libraries/" in path && "/items" in path -> """{"results":[${books.mapIndexed { i, t -> book(i, t) }.joinToString(",")}]}"""
+            path.startsWith("/api/items/b0?") -> """{"id":"b0","mediaType":"book","userMediaProgress":{"progress":0.44,"currentTime":24800},"media":{"duration":56000,"metadata":{"title":"Dracula","authorName":"Bram Stoker","narratorName":"Test Reader","description":"<p>A test description that runs on for a good while, so there is something to fold away until you ask for more of it.</p><p>It has a second paragraph too, with plenty of extra words to push it well past the five lines that are shown to begin with.</p><p>And a third, just to be certain that the Read more button really has a reason to be there on this page.</p>","subtitle":"A test subtitle","authors":[{"id":"au1","name":"Bram Stoker"}],"narrators":["Test Reader","Second Reader","Third Reader","Fourth Reader"],"series":[{"id":"se1","name":"Gothic Classics","sequence":"2"}],"genres":["Horror","Classics","Gothic"],"publisher":"Test Publisher","publishedDate":"2026-11-05","language":"English","asin":"B000TEST01"},"chapters":[${(0 until 24).joinToString(",") { "{\"title\":\"Chapter ${it + 1}\",\"start\":${it * 2300},\"end\":${(it + 1) * 2300}}" }}]}}"""
+            path.startsWith("/api/search/books") -> if ("B000TEST01" in path) """[{"title":"Something else","asin":"B0OTHER","rating":"1.0"},{"title":"Dracula","asin":"B000TEST01","rating":"4.3"}]""" else "[]"
+            path == "/chart" -> chart
+            path == "/login" -> """{"user":{"token":"tok"}}"""
+            else -> null
+        }
+    }
+
+    @Before fun start() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(r: RecordedRequest): MockResponse {
+                val p = r.path!!; asked += p
+                if ("getCoverArt" in p || "/cover" in p) return MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(art[Math.floorMod(p.substringAfter("&id=").substringBefore("&").hashCode() + p.substringAfter("/items/").take(2).hashCode(), art.size)].readBytes()))
+                return reply(p)?.let { MockResponse().setBody(it) } ?: MockResponse().setResponseCode(404)
+            }
+        }
+        server.start(); Popular.address = url() + "/chart"
+        pageCache.clear()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        // These tests are about the screens; the player service has its own test.
+        shadowOf(app).declareComponentUnbindable(ComponentName(app, PlaybackService::class.java))
+        Session.init(app)
+        Look.load(); Layout.load(); Recents.clear(); Qualities.clear()
+    }
+
+    @After fun stop() { server.shutdown(); Player.hasMedia = false; Player.isBook = false; Player.current = null }
+
+    private fun signIn() {
+        Session.prefs.apply { this.server = url(); user = "test"; password = "pw"; absServer = url(); absUser = "test"; absToken = "tok" }
+        Session.refresh()
+    }
+    private fun url() = "http://127.0.0.1:${server.port}"
+    private fun show(nav: Nav = Nav()) { ui.setContent { MatazonicTheme { App(nav) } } }
+    private fun wait(t: String) = try {
+        ui.waitUntil(30_000) { ui.onAllNodes(hasText(t)).fetchSemanticsNodes().isNotEmpty() }
+    } catch (e: Throwable) {
+        File("build/screens/threads.txt").writeText(Thread.getAllStackTraces().entries.joinToString("\n\n") { (t, st) -> t.name + " " + t.state + "\n" + st.take(28).joinToString("\n") })
+        ui.onRoot().captureRoboImage("build/screens/failed.png"); throw AssertionError("Never saw \"$t\". Asked the server: ${asked.map { it.substringBefore('?') }.groupingBy { it }.eachCount()} Loaded: ${pageCache.keys} Problems: ${org.robolectric.shadows.ShadowLog.getLogsForTag("Matazonic").map { it.msg + " " + it.throwable?.stackTraceToString()?.take(900) }}", e) }
+    private fun shot(n: String) { repeat(8) { Thread.sleep(150); ui.waitForIdle() }; Player.toast = null; ui.waitForIdle(); ui.onRoot().captureRoboImage("build/screens/$n.png") }
+
+    @Test fun signInWorks() {
+        show(); wait("Sign in"); shot("signin")
+        ui.onNodeWithText("Navidrome address").performTextInput(url())
+        ui.onNodeWithText("Username").performTextInput("test"); ui.onNodeWithText("Password").performTextInput("pw")
+        ui.onNodeWithText("Sign in").performClick()
+        wait("Your mixes")
+        assertEquals("test", Session.prefs.user)
+    }
+    @Test fun wrongPassword() {
+        show()
+        ui.onNodeWithText("Navidrome address").performTextInput(url())
+        ui.onNodeWithText("Username").performTextInput("bad"); ui.onNodeWithText("Password").performTextInput("pw")
+        ui.onNodeWithText("Sign in").performClick()
+        wait("Wrong username or password")
+    }
+    @Test fun musicHome() { signIn(); fakeSong(); show(); wait("Your mixes"); shot("home"); assertTrue(asked.any { "getAlbumList2" in it }) }
+    @Test fun booksHome() { signIn(); fakeSong(); val n = Nav().apply { switch(true) }; show(n); wait("Also on the go"); shot("books") }
+    @Test fun popularChart() {
+        val b = Popular.parse("""{"feed":{"results":[{"id":"1","name":"The Satsuma Complex (Unabridged)","artistName":"Bob Mortimer","releaseDate":"2022-10-27","artworkUrl100":"https://a.b/image/thumb/Music/12x12ab/100x100bb.png","genres":[{"name":"Fiction"},{"name":"Audiobooks"}]},{"id":"2","name":""}]}}""").single()
+        assertEquals("The Satsuma Complex", b.title); assertEquals("https://a.b/image/thumb/Music/12x12ab/400x400bb.jpg", b.art); assertEquals(listOf("Fiction"), b.genres)
+    }
+    @Test fun popularBooks() {
+        signIn(); show(Nav().apply { switch(true) }); wait("Chart Book 15"); assertTrue(ui.onAllNodes(hasText("Chart Book 16")).fetchSemanticsNodes().isEmpty()); assertTrue(ui.onAllNodes(hasText("New podcast episodes")).fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithText("Popular books right now").performScrollTo(); ui.onNodeWithText("Chart Book 10").performScrollTo(); shot("popular"); ui.onNodeWithText("Chart Book 15").performScrollTo(); shot("popular2")
+        ui.onNodeWithText("Chart Book 15").performClick(); wait("This one isn't in your library"); wait("Reviews on Goodreads"); repeat(8) { Thread.sleep(150); ui.waitForIdle() }; ui.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/screens/popular3.png")
+    }
+    @Test fun popularBookOffersTheSameAuthor() {
+        signIn(); show(Nav().apply { switch(true) }); wait("Chart Book 15"); ui.onNodeWithText("Chart Book 14").performScrollTo().performClick(); wait("In your library")
+        repeat(8) { Thread.sleep(150); ui.waitForIdle() }; ui.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/screens/popular4.png")
+        ui.onAllNodes(hasText("Treasure Island")).let { it[it.fetchSemanticsNodes().lastIndex] }.performClick(); ui.waitUntil(10_000) { asked.any { it.startsWith("/api/items/b2?") } }
+    }
+    @Test fun popularBookYouOwnOpensIt() {
+        val nav = Nav().apply { switch(true) }; signIn(); show(nav); wait("Chart Book 15")
+        ui.onAllNodes(androidx.compose.ui.test.hasContentDescription("In your library")).fetchSemanticsNodes().let { assertEquals(1, it.size) }
+        ui.onNode(androidx.compose.ui.test.hasContentDescription("In your library"), useUnmergedTree = true).performScrollTo().performClick(); ui.waitUntil(10_000) { asked.any { it.startsWith("/api/items/b3?") } }
+    }
+    @Test fun popularChartDown() { signIn(); Popular.address = url() + "/nothing"; show(Nav().apply { switch(true) }); wait("Couldn't load the chart"); wait("Also on the go") }
+    @Test fun popularTakesThePodcastRowsPlaceOnce() {
+        val p = Session.prefs; val old = Layout.booksDefault().map { if (it.source.kind == Kind.BookPopular) RowSpec("BookEpisodes", Source(Kind.BookEpisodes)) else it }.reversed()
+        p.bookRows = Layout.encode(old); p.layoutVersion = 1; Layout.load()
+        assertEquals(old.map { it.source.kind }.map { if (it == Kind.BookEpisodes) Kind.BookPopular else it }, Layout.books.map { it.source.kind })
+        Layout.save(true, Layout.books.filter { it.source.kind != Kind.BookPopular }); Layout.load(); assertTrue(Layout.books.none { it.source.kind == Kind.BookPopular })
+    }
+    @Test fun statsPage() {
+        signIn(); finishedSome = true; show(Nav().apply { go(Page.BookStats) }); wait("Books finished"); shot("stats")
+        ui.onNodeWithText("Most listened to, all time").performScrollTo(); shot("stats2")
+        assertTrue(ui.onAllNodes(hasText("Bram Stoker", substring = true)).fetchSemanticsNodes().isNotEmpty())
+    }
+    @Test fun yearlyReview() {
+        signIn(); finishedSome = true; val y = java.time.LocalDate.now().year
+        show(Nav().apply { switch(true); review = y }); wait("Next"); shot("review1")
+        var n = 1
+        while (ui.onAllNodes(hasText("Next")).fetchSemanticsNodes().isNotEmpty()) { ui.onNodeWithText("Next").performClick(); ui.waitForIdle(); n++; shot("review$n") }
+        assertEquals(9, n); wait("Share"); wait("My $y in books"); wait("3 books")
+    }
+    @Test fun emptyYearSaysSo() { signIn(); emptyYear = true; show(Nav().apply { switch(true); review = 2001 }); wait("Nothing yet for 2001") }
+    @Test fun olderSavedLayoutGainsStatsOnce() {
+        val p = Session.prefs
+        p.bookRows = Layout.encode(Layout.booksDefault().filter { it.source.kind != Kind.BookStats }); p.layoutVersion = 0; Layout.load()
+        assertEquals(Kind.BookStats, Layout.books[2].source.kind)
+        Layout.save(true, Layout.books.filter { it.source.kind != Kind.BookStats }); Layout.load()
+        assertTrue(Layout.books.none { it.source.kind == Kind.BookStats })
+    }
+    @Test fun albumAndMenu() { signIn(); show(Nav().apply { go(Page.AlbumPage("al1", "Test Album 1")) }); wait("1.  Test Song 1"); shot("album") }
+    private fun badges(says: Quality) = ui.onAllNodes(androidx.compose.ui.test.hasContentDescription(says.says), useUnmergedTree = true).fetchSemanticsNodes().size
+    @Test fun badgesOnCovers() {
+        signIn(); mixedQuality = true; show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 1 }); wait("Test Album 1")
+        ui.waitUntil(20_000) { badges(Quality.Gold) > 0 && badges(Quality.Silver) > 0 }; shot("badges-library"); assertEquals(0, badges(Quality.Neon))
+        val before = asked.count { "/rest/getAlbum?" in it }; assertEquals(before, asked.filter { "/rest/getAlbum?" in it }.map { it.substringAfter("&id=") }.distinct().size)
+        Layout.neonCovers = true; ui.waitUntil(5_000) { badges(Quality.Neon) > 0 }
+        Layout.badges = false; ui.waitForIdle(); assertEquals(0, badges(Quality.Gold) + badges(Quality.Silver) + badges(Quality.Neon))
+    }
+    @Test fun badgesOnTheHomeScreen() { signIn(); mixedQuality = true; show(); wait("Your mixes"); ui.onNodeWithText("Recently added").performScrollTo(); ui.waitUntil(20_000) { badges(Quality.Gold) > 0 }; shot("badges-home") }
+    @Test fun badgesOnAnAlbum() { signIn(); mixedQuality = true; show(Nav().apply { go(Page.AlbumPage("al2", "Test Album 2")) }); wait("1.  Test Song 1"); assertEquals(4, badges(Quality.Silver)); shot("badges-album") }
+    @Test fun badgeInThePlayer() {
+        signIn(); fakeSong(); show(Nav().apply { playerOpen = true }); wait("Playing from"); assertEquals(0, badges(Quality.Gold))
+        for (q in Quality.entries) {
+            Player.current = Song("q", "Test Song", "Test Artist", "Test Album", "al-1", 200, 1, suffix = "flac", bitDepth = if (q == Quality.Neon) 16 else 24, samplingRate = if (q == Quality.Gold) 96_000 else 44_100)
+            ui.waitUntil(5_000) { badges(q) == 1 }; shot("badges-player-${q.name.lowercase()}")
+        }
+    }
+    @Test fun downloadsByAlbum() {
+        signIn(); File(Session.app.filesDir, "music").mkdirs()
+        fun s(al: Int, disc: Int, t: Int) = Song("d$al$disc$t", "Track $disc-$t", "Test Artist $al", "Saved Album $al", "al-$al", 200, t, albumId = "sv$al", suffix = "flac", disc = disc)
+        (listOf(s(1, 2, 1), s(1, 1, 2), s(1, 1, 1), s(1, 2, 2)) + (2..4).flatMap { a -> (1..3).map { s(a, 1, it) } }).forEach { Downloads.finished(it) }
+        try {
+            show(Nav().apply { tab(Tab.Downloads) }); wait("Saved Album 1"); shot("downloads")
+            ui.onNodeWithText("Saved Album 1").performClick(); wait("Disc 2"); shot("downloads-album")
+            assertEquals(listOf("Track 1-1", "Track 1-2", "Track 2-1", "Track 2-2"), Downloads.album("sv1")!!.songs.map { it.title })
+        } finally { Downloads.done.clear() }
+    }
+    private fun savedBooks() {
+        val files = listOf(BookFile("/api/items/b0/file/1", "0.m4b", 0.0, 412_000_000))
+        SavedBooks.all["b0"] = SavedBook("b0", null, "Dracula", "Bram Stoker", "", "A test description.", "Test Reader", 56000.0, listOf(Chapter("Chapter 1", 0.0, 3000.0), Chapter("Chapter 2", 3000.0, 6200.0)), files, true)
+        SavedBooks.all["b2"] = SavedBook("b2", null, "Treasure Island", "R. L. Stevenson", "", "", "", 25000.0, emptyList(), files.map { it.copy(size = 1_300_000_000) }, true)
+        SavedBooks.all["b1"] = SavedBook("b1", null, "The War of the Worlds", "H. G. Wells", "", "", "", 24000.0, emptyList(), files, false); SavedBooks.progress["b1"] = 0.43f
+    }
+    @Test fun bookDownloads() {
+        signIn(); savedBooks(); Session.prefs.downloadOnWifiOnly = false
+        try {
+            show(Nav().apply { switch(true); tab(Tab.Downloads) }); wait("Treasure Island"); wait("Downloading 43% of 412 MB"); shot("books-downloads")
+            ui.onNodeWithText("Dracula").performClick(); wait("On this phone · 412 MB"); shot("book-saved")
+        } finally { SavedBooks.all.clear(); SavedBooks.progress.clear() }
+    }
+    @Test fun booksOffline() {
+        signIn(); savedBooks(); Session.goOffline(true)
+        try {
+            show(Nav().apply { switch(true) }); wait("Downloaded audiobooks"); shot("books-offline")
+            ui.onNodeWithText("Dracula").performClick(); wait("Chapter 2")
+            assertTrue(asked.none { "/api/items/b0?" in it })
+        } finally { Session.goOffline(false); SavedBooks.all.clear(); SavedBooks.progress.clear() }
+    }
+    @Test fun lootRunTheme() = themed("Loot Run", "home-dungeon")
+    @Test fun redDawnTheme() = themed("Red Dawn", "home-redplanet")
+    @Test fun thornsTheme() = themed("Thorns & Stars", "home-thorns")
+    private fun themed(name: String, file: String) { signIn(); Session.prefs.theme = name; Look.load(); assertEquals(name, Look.palette.name); fakeSong(); show(); wait("Your mixes"); shot(file) }
+    @Test fun castMenu() {
+        signIn(); fakeSong(); val tv = CastDevice("Living Room", true, "http://127.0.0.1:1", token = "t")
+        try {
+            Cast.active = tv; Cast.volume = 7; Cast.maxVolume = 15
+            show(Nav().apply { playerOpen = true }); wait("On Living Room"); shot("player-casting")
+            ui.onNode(androidx.compose.ui.test.hasContentDescription("Playing on Living Room")).performClick(); wait("This phone")
+            Cast.devices.clear(); Cast.devices.addAll(listOf(tv, CastDevice("Bedroom Fire Stick", true, "http://127.0.0.1:2"), CastDevice("Kitchen speaker", false, "http://127.0.0.1:3")))
+            wait("Volume 46%"); sheet("cast")
+        } finally { Cast.active = null; Cast.volume = -1; Cast.devices.clear() }
+    }
+    /** Sheets are drawn in a window of their own. */
+    private fun sheet(n: String) { repeat(8) { Thread.sleep(150); ui.waitForIdle() }; ui.onAllNodes(androidx.compose.ui.test.isRoot()).let { r -> r[r.fetchSemanticsNodes().size - 1].captureRoboImage("build/screens/$n.png") } }
+    @Test fun heartsAgreeEverywhere() {
+        signIn(); show(Nav().apply { go(Page.AlbumPage("al1", "Test Album 1")) }); wait("1.  Test Song 1")
+        Stars.changed["s1"] = true
+        menuFor = Song("s1", "Test Song 1", "Test Artist", "Test Album 1", null, 1, 1)
+        try { wait("Remove from favourites") } finally { menuFor = null }
+    }
+    @Test fun bookPage() { signIn(); show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("Carry on"); wait("BY"); ui.waitUntil(20_000) { ui.onAllNodes(androidx.compose.ui.test.hasContentDescription("Rated 4.3 out of 5 on Audible")).fetchSemanticsNodes().isNotEmpty() }; shot("book")
+        val list = ui.onAllNodes(androidx.compose.ui.test.hasScrollToIndexAction())[0]
+        list.performScrollToNode(hasText("Read more")); ui.onNodeWithText("Read more").performClick(); wait("Read less"); ui.onNodeWithText("Read less").performClick()
+        list.performScrollToNode(hasText("Publisher")); wait("5 November 2026"); shot("book2")
+        list.performScrollToNode(hasText("Show all 24 chapters")); wait("Chapter 11"); shot("book3")
+        list.performScrollToNode(hasText("More in Gothic Classics")); shot("book4")
+        list.performScrollToNode(hasText("Explore reviews")); wait("Goodreads"); wait("Fable"); shot("book5")
+        assertTrue(asked.any { "filter=series." in it }); assertTrue(asked.any { "filter=genres." in it })
+    }
+    @Test fun ratingsCanBeSwitchedOff() { signIn(); Session.prefs.bookRatings = false; show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("Carry on"); wait("BY"); assertTrue(asked.none { "/api/search/books" in it }) }
+    @Test fun tappingAnAuthor() { signIn(); show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("BY"); ui.onNodeWithText("Bram Stoker").performScrollTo().performClick(); wait("Treasure Island"); assertTrue(asked.any { "filter=authors." in it }) }
+    @Test fun library() { signIn(); show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 1 }); wait("Test Album 1"); shot("library") }
+    @Test fun themes() { signIn(); show(Nav().apply { go(Page.Themes) }); wait("Neon glow"); shot("themes") }
+    @Test fun lightTheme() { signIn(); Session.prefs.theme = "Light"; Look.load(); show(); wait("Your mixes"); shot("home-light") }
+    @Test fun bhoysTheme() { signIn(); Session.prefs.theme = "Bhoys"; Look.load(); fakeSong(); show(); wait("Your mixes"); shot("home-bhoys") }
+    @Test fun settings() { signIn(); show(Nav().apply { go(Page.Settings) }); wait("Downloads & storage"); shot("settings") }
+    @Test fun updates() { signIn(); show(Nav().apply { go(Page.Updates) }); wait("Update automatically"); shot("updates") }
+    @Test fun player() { signIn(); fakeSong(); show(Nav().apply { playerOpen = true }); wait("Playing from"); shot("player") }
+    @Test fun offline() { signIn(); server.shutdown(); show(); wait("Try again"); shot("offline") }
+
+    @Test fun layoutPage() { signIn(); show(Nav().apply { go(Page.Rows) }); wait("Add a row"); shot("layout") }
+    @Test fun ownRows() {
+        signIn()
+        Layout.save(false, listOf(RowSpec("a", Source(Kind.Artist, "ar1", "Test Artist"), name = "My artist"), RowSpec("g", Source(Kind.Genre, "Rock", "Rock")), RowSpec("off", Source(Kind.Newest), on = false), RowSpec("s", Source(Kind.Shortcuts))))
+        Session.prefs.shortcutsShow = "own"
+        Layout.saveTiles(listOf(Source(Kind.GenreMix, "Metal", "Metal"), Source(Kind.Decade, "1980", "1980s")))
+        Layout.load()
+        show(); wait("My artist"); wait("Metal mix"); shot("home-own")
+        assertTrue(asked.any { "getArtist?" in it && "id=ar1" in it }); assertTrue(asked.any { "type=byGenre" in it && "genre=Rock" in it })
+        assertTrue(ui.onAllNodes(hasText("Recently added")).fetchSemanticsNodes().isEmpty())
+    }
+    @Test fun lastPlayedTiles() {
+        signIn()
+        fun s(i: Int, t: String, al: String) = Song("x$i", t, "Test Artist $i", "Album of $t", "al-$i", 200, 1, albumId = al)
+        Recents.add(s(4, "Whole Record", "q4"), true); Recents.add(s(2, "One-off Song", "q2"), false)
+        show(); wait("One-off Song"); wait("Album of Whole Record"); wait("Test Album 1"); shot("home-recent")
+        assertTrue(ui.onAllNodes(hasText("Favourite songs")).fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithText("Album of Whole Record").performClick(); ui.waitForIdle()
+        assertTrue(ui.onAllNodes(hasText("One-off Song")).fetchSemanticsNodes().isEmpty())
+    }
+    @Test fun addRowForAnArtist() {
+        signIn(); val before = Layout.music.size
+        show(Nav().apply { go(Page.Rows) }); wait("Add a row")
+        ui.onNodeWithText("Add a row").performScrollTo().performClick(); wait("Choose…")
+        ui.onNodeWithText("Artist").performClick(); wait("Which artist?"); wait("Test Artist")
+        ui.onNodeWithText("Test Artist").performClick(); ui.waitForIdle()
+        assertEquals(before + 1, Layout.music.size); assertEquals("ar1", Layout.music.last().source.arg)
+        Layout.load(); assertEquals("Test Artist", Layout.music.last().title)
+    }
+    @Test fun audioPage() { signIn(); show(Nav().apply { go(Page.Audio) }); wait("Bass"); shot("audio") }
+    @Test fun equaliserPage() { signIn(); show(Nav().apply { go(Page.Equaliser) }); wait("Rock"); ui.onNodeWithText("Rock").performScrollTo().performClick(); ui.waitForIdle(); assertEquals("Rock", Session.prefs.eqPreset); assertTrue(Session.prefs.eqOn); shot("equaliser") }
+    @Test fun playbackPage() { signIn(); show(Nav().apply { go(Page.Playing) }); wait("Tapping a song"); shot("playback") }
+    @Test fun accountsPage() { signIn(); show(Nav().apply { go(Page.Accounts) }); wait("Connected · Navidrome 0.54.3"); shot("accounts") }
+    @Test fun wrongNewAccountIsNotSaved() {
+        signIn(); show(Nav().apply { go(Page.MusicAccount) }); wait("Save")
+        ui.onNodeWithText("Username").performTextReplacement("bad"); ui.onNodeWithText("Save").performScrollTo().performClick()
+        wait("Wrong username or password"); assertEquals("test", Session.prefs.user)
+    }
+    @Test fun storagePage() { signIn(); show(Nav().apply { go(Page.Storage) }); wait("Offline mode"); shot("storage") }
+    @Test fun aboutPage() { signIn(); show(Nav().apply { go(Page.About) }); wait("Copy technical info"); shot("about") }
+    @Test fun backupLeavesOutLoginsAndRestores() {
+        signIn(); Session.prefs.theme = "Bhoys"; Session.prefs.bass = 4; Layout.save(false, listOf(RowSpec("x", Source(Kind.Decade, "1990", "1990s"))))
+        val t = backupText()
+        assertTrue(listOf("127.0.0.1", "\"pw\"", "s:pw", "s:tok", "s:test").none { it in t })
+        Session.prefs.theme = "Dark"; Session.prefs.bass = 0; Layout.save(false, Layout.musicDefault())
+        assertTrue(restoreText(t) > 0); Layout.load()
+        assertEquals("Bhoys", Session.prefs.theme); assertEquals(4, Session.prefs.bass); assertEquals("1990", Layout.music.single().source.arg); assertEquals("test", Session.prefs.user)
+    }
+
+    private fun fakeSong() {
+        val a = Session.api!!
+        Player.hasMedia = true; Player.title = "Test Song 1"; Player.artist = "Test Artist"; Player.artUri = a.coverUrl("al-1", 800)
+        Player.isPlaying = true; Player.duration = 348_000; Player.position = 147_000
+        Player.current = Song("s1", "Test Song 1", "Test Artist", "Test Album 1", "al-1", 348, 1, suffix = "flac", bitRate = 900)
+    }
+}
