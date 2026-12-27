@@ -102,6 +102,7 @@ sealed interface Page {
     /** Books by an author or narrator, or of one kind. "what" is the server's name for it. */
     data class BookList(val title: String, val what: String, val value: String) : Page
     data class SeriesList(val lib: BookLibrary) : Page
+    data object Authors : Page
 }
 
 /** Where you are: one of the four tabs, with any pages opened on top. */
@@ -252,4 +253,5 @@ private fun PageContent(p: Page, nav: Nav) = when (p) {
     is Page.BookGrid -> Column { TopBar(p.title, nav); BooksGrid(p.lib, nav) }
     is Page.BookList -> BookListScreen(p.title, p.what, p.value, nav)
     is Page.SeriesList -> SeriesScreen(p.lib, nav)
+    Page.Authors -> AuthorsScreen(nav)
 }

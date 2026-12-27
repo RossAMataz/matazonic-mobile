@@ -33,6 +33,7 @@ data class Book(
     val progress: Double = 0.0, val left: Double = 0.0, val episodeId: String? = null, val episodeTitle: String? = null,
 )
 data class Episode(val id: String, val title: String, val duration: Double, val bookId: String = "", val podcast: String = "")
+data class Author(val id: String, val name: String, val books: Int, val picture: String?)
 data class Series(val id: String, val name: String, val books: List<Book>)
 data class Bookmark(val bookId: String, val title: String, val time: Double)
 data class Chapter(val title: String, val start: Double, val end: Double)
@@ -138,7 +139,15 @@ object Books {
 
     suspend fun items(lib: BookLibrary, newest: Boolean = false, limit: Int = 1000, filter: String? = null, random: Boolean = false): List<Book> = withContext(Dispatchers.IO) {
         val sort = if (newest) "addedAt&desc=1" else if (random) "random" else "media.metadata.title"
-        (call("/api/libraries/${lib.id}/items?limit=$limit&sort=$sort&minified=1" + (filter?.let { "&filter=$it" } ?: "")).optJSONArray("results") ?: JSONArray()).objects().map(::parse)
+        val all = LinkedHashMap<String, Book>()
+        // Everything is asked for a thousand at a time, so a big library isn't cut short.
+        for (page in 0 until if (limit < 1000 || random) 1 else 50) {
+            val got = (call("/api/libraries/${lib.id}/items?limit=$limit&page=$page&sort=$sort&minified=1" + (filter?.let { "&filter=$it" } ?: "")).optJSONArray("results") ?: JSONArray()).objects().map(::parse)
+            val before = all.size
+            got.forEach { all[it.id] = it }
+            if (got.size < limit || all.size == before) break
+        }
+        all.values.toList()
     }
 
     /** Books and episodes you've started but not finished. */
@@ -153,9 +162,28 @@ object Books {
     }
 
     suspend fun series(lib: BookLibrary): List<Series> = withContext(Dispatchers.IO) {
-        (call("/api/libraries/${lib.id}/series?limit=300&sort=name&minified=1").optJSONArray("results") ?: JSONArray()).objects()
-            .map { s -> Series(s.getString("id"), s.optString("name"), (s.optJSONArray("books") ?: JSONArray()).objects().map(::parse)) }
+        val all = LinkedHashMap<String, Series>()
+        // A page at a time, so a big library isn't cut short.
+        for (page in 0 until 50) {
+            val got = (call("/api/libraries/${lib.id}/series?limit=300&page=$page&sort=name&minified=1").optJSONArray("results") ?: JSONArray()).objects()
+                .map { s -> Series(s.getString("id"), s.optString("name"), (s.optJSONArray("books") ?: JSONArray()).objects().map(::parse)) }
+            val before = all.size
+            got.forEach { all[it.id] = it }
+            if (got.size < 300 || all.size == before) break
+        }
+        byLetter(all.values.toList()) { it.name }
     }
+
+    /** Everyone with a book in the book libraries. */
+    suspend fun authors(): List<Author> = libraries().filter { !it.podcasts }.flatMap { lib ->
+        withContext(Dispatchers.IO) {
+            val o = call("/api/libraries/${lib.id}/authors")
+            (o.optJSONArray("authors") ?: o.optJSONArray("results") ?: JSONArray()).objects().map { a ->
+                val id = a.getString("id")
+                Author(id, a.optString("name"), a.optInt("numBooks"), if (a.isNull("imagePath") || a.optString("imagePath").isBlank()) null else "$base/api/authors/$id/image?width=200")
+            }
+        }
+    }.filter { it.name.isNotBlank() }.distinctBy { it.id }
 
     suspend fun newEpisodes(lib: BookLibrary): List<Episode> = withContext(Dispatchers.IO) {
         (call("/api/libraries/${lib.id}/recent-episodes?limit=8").optJSONArray("episodes") ?: JSONArray()).objects().map {

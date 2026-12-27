@@ -27,6 +27,7 @@ These use made-up albums and accounts.
 - **Quality badges**: a gold sunset on 24-bit albums at 96 kHz and up, silver on other 24-bit ones, and a neon one in the player for 16-bit lossless
 - **Downloads**: keep songs, albums and playlists on the phone, sorted by album, in original quality or smaller, with an offline mode
 - **Audiobooks and podcasts**: downloads for offline listening, chapters, speed, 30-second skips, bookmarks, series, listening stats, a yearly review to share, and your place kept on the phone and in sync with the server
+- **A to Z down the side** of All books, Series and Authors, to get to a name quickly
 - **Your own layout**: reorder, hide and rename home rows, show what you played last or choose your own shortcuts, and add rows for an artist, genre, decade, library, playlist, author or series
 - **Sound**: 10-band equaliser with presets, AutoEQ headphone correction, bass and treble, crossfeed, stereo width, balance, mono, limiter, night mode, ReplayGain, fades, skip silence, speed and pitch, hi-res output, and Android 14 bit-perfect USB (experimental)
 - **Streaming**: original quality or converted, set separately for Wi-Fi and mobile data; cached so repeats use no data; sleep timer

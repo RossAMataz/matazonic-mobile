@@ -126,6 +126,8 @@ class Prefs(context: Context) {
     var bookRatings: Boolean get() = sp.getBoolean("ratings", true); set(v) = put("ratings", v)
     var wholeBookBar: Boolean get() = sp.getBoolean("wholeBook", false); set(v) = put("wholeBook", v)
 
+    var authorsBySurname: Boolean get() = sp.getBoolean("authorsSurname", false); set(v) = put("authorsSurname", v)
+
     // ------------------------------------------------------------ layout
     var musicRows: String get() = str("musicRows"); set(v) = put("musicRows", v)
     var layoutVersion: Int get() = sp.getInt("layoutVersion", 0); set(v) = put("layoutVersion", v)

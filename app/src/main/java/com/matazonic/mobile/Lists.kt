@@ -36,8 +36,8 @@ fun TopBar(title: String, nav: Nav, end: @Composable RowScope.() -> Unit = {}) =
 private fun TabTitle(t: String) = Txt(t, 28.sp, 800, modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp))
 
 @Composable
-internal fun CoverGrid(content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit) = LazyVerticalGrid(
-    GridCells.Adaptive(when (Layout.columns) { 3 -> 105.dp; 4 -> 78.dp; else -> 150.dp }), Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content,
+internal fun CoverGrid(state: androidx.compose.foundation.lazy.grid.LazyGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(), modifier: Modifier = Modifier, content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit) = LazyVerticalGrid(
+    GridCells.Adaptive(when (Layout.columns) { 3 -> 105.dp; 4 -> 78.dp; else -> 150.dp }), modifier.fillMaxSize(), state, contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content,
 )
 
 /** Fills its grid cell, whatever the phone's width. */
@@ -296,20 +296,34 @@ private fun BookLibraries(nav: Nav) {
 
 @Composable
 fun BooksGrid(lib: BookLibrary, nav: Nav) = Loaded(load("b-items:${lib.id}") { Books.items(lib) }, empty = "Nothing in this library yet") { all ->
-    CoverGrid { items(all, key = { it.id }) { b -> GridCard(Books.cover(b.id), b.title, b.author) { nav.go(Page.BookPage(b.id, b.title)) } } }
+    val books = remember(all) { byLetter(all) { it.title } }
+    val names = remember(books) { books.map { it.title } }
+    val letters = remember(names) { needsLetters(names) }
+    val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    Box(Modifier.fillMaxSize()) {
+        // The letters take the place of the margin on that side.
+        CoverGrid(grid, Modifier.padding(end = if (letters) 18.dp else 0.dp)) { items(books, key = { it.id }) { b -> GridCard(Books.cover(b.id), b.title, b.author) { nav.go(Page.BookPage(b.id, b.title)) } } }
+        if (letters) Letters(names, grid)
+    }
 }
 
 @Composable
 fun SeriesScreen(lib: BookLibrary, nav: Nav) = Column {
     TopBar("Series", nav)
     Loaded(load("b-series:${lib.id}") { Books.series(lib) }, empty = "No series yet") { all ->
-        LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {
+        val names = remember(all) { all.map { it.name } }
+        val letters = remember(names) { needsLetters(names) }
+        val list = androidx.compose.foundation.lazy.rememberLazyListState()
+        Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize().padding(end = if (letters) 30.dp else 0.dp), list, contentPadding = PaddingValues(bottom = 20.dp)) {
             items(all, key = { it.id }) { s ->
                 Heading(s.name)
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(s.books, key = { it.id }) { b -> CoverCard(Books.cover(b.id), b.title, b.author, 118.dp) { nav.go(Page.BookPage(b.id, b.title)) } }
                 }
             }
+        }
+        if (letters) Letters(names, list)
         }
     }
 }

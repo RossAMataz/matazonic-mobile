@@ -19,6 +19,17 @@ class LogicTest {
         assertEquals(Quality.Silver, albumTier(listOf(s(24, 96_000), s(24, 48_000)))); assertEquals(Quality.Neon, albumTier(listOf(s(24, 96_000), s(16, 44_100))))
         assertEquals(null, albumTier(listOf(s(24, 96_000), s(0, 44_100, "mp3")))); assertEquals(null, albumTier(emptyList()))
     }
+    @Test fun lettersDownTheSide() {
+        assertEquals('#', letterOf("12 Miles Below")); assertEquals('E', letterOf(" élan")); assertEquals('#', letterOf("")); assertEquals('A', letterOf("A Billy Harney Thriller"))
+        val names = byLetter(listOf("The Expanse", "dune", "Éa", "12 Miles Below", "A Colter Shaw Novel", "Discworld")) { it }
+        assertEquals(listOf("12 Miles Below", "A Colter Shaw Novel", "Discworld", "dune", "Éa", "The Expanse"), names)
+        assertEquals(listOf("2 Fast", "12 Miles Below", "Book 1", "Book 2", "Book 10: The End", "Book 11"), byLetter(listOf("Book 11", "Book 10: The End", "12 Miles Below", "Book 2", "Book 1", "2 Fast")) { it })
+        assertEquals(0, placeOf('#', names)); assertEquals(2, placeOf('D', names)); assertEquals(2, placeOf('B', names)); assertEquals(5, placeOf('Z', names))
+    }
+    @Test fun surnames() {
+        for ((a, b) in listOf("James Patterson" to "Patterson James", "Ursula K. Le Guin" to "Le Guin Ursula K.", "Martin Luther King Jr." to "King Martin Luther", "Homer" to "Homer", "J.R.R. Tolkien" to "Tolkien J.R.R.", "" to ""))
+            assertEquals(b, surnameFirst(a))
+    }
     @Test fun chapters() {
         val c = listOf(Chapter("One", 0.0, 60.0), Chapter("Two", 60.0, 200.0))
         assertEquals(0, chapterAt(c, 10.0)); assertEquals(1, chapterAt(c, 60.0)); assertEquals(1, chapterAt(c, 500.0)); assertEquals(-1, chapterAt(emptyList(), 5.0))

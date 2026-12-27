@@ -252,13 +252,13 @@ private fun BookRow(r: RowSpec, nav: Nav, going: List<Book>, libs: List<BookLibr
             }
         }
         Kind.BookShortcuts -> Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val bookLib = libs.firstOrNull { !it.podcasts }; val podLib = libs.firstOrNull { it.podcasts }
+            val bookLib = libs.firstOrNull { !it.podcasts }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BookTile("All books", Ic.library, Modifier.weight(1f)) { nav.tab(Tab.Library) }
                 BookTile("Series", Ic.chapters, Modifier.weight(1f)) { if (bookLib != null) nav.go(Page.SeriesList(bookLib)) else Player.toast = "No series yet" }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BookTile("Podcasts", Ic.podcast, Modifier.weight(1f)) { if (podLib != null) nav.go(Page.BookGrid(podLib.name, podLib)) else Player.toast = "There's no podcast library on the server" }
+                BookTile("Authors", Ic.person, Modifier.weight(1f)) { nav.go(Page.Authors) }
                 BookTile("Bookmarks", Ic.bookmark, Modifier.weight(1f)) { nav.go(Page.Bookmarks) }
             }
         }

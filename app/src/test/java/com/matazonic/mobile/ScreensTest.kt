@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -50,6 +51,7 @@ class ScreensTest {
     private var finishedSome = false
     private var emptyYear = false
     private var mixedQuality = false
+    private var manyBooks = false
     private val chart get() = (listOf("Dracula" to "Bram Stoker", "Frankenstein" to "Test Author 3", "A Test Book With Quite a Long Name (Unabridged)" to "Someone New") + (4..25).map { "Chart Book $it" to if (it == 14) "Test Author 2" else "Chart Author $it" })
         .mapIndexed { i, (t, a) -> """{"id":"c$i","name":"$t","artistName":"$a","releaseDate":"2026-11-05","artworkUrl100":"${url()}/items/${i + 10}/cover/100x100bb.png","url":"https://books.apple.com/x","genres":[{"name":"Horror"},{"name":"Audiobooks"}]}""" }.joinToString(",", """{"feed":{"results":[""", "]}}")
     private val books = listOf("Dracula", "The War of the Worlds", "Treasure Island", "Frankenstein")
@@ -72,6 +74,12 @@ class ScreensTest {
             "/rest/getAlbum?" in path -> sub(""","album":${album(1).dropLast(1)},"song":${list(9, ::song)}}""")
             "/rest/getPlaylists" in path -> sub(""","playlists":{"playlist":[{"id":"p1","name":"Test Playlist","songCount":4,"coverArt":"al-2"}]}""")
             "/rest/search3" in path -> sub(""","searchResult3":{"artist":[{"id":"ar1","name":"Test Artist"}],"album":${list(4, ::album)},"song":${list(5, ::song)}}""")
+            path.startsWith("/api/libraries/") && path.endsWith("/authors") -> (0 until 78).joinToString(",", """{"authors":[""", "]}") { i -> """{"id":"au$i","name":"${'A' + i % 26}nn ${'Z' - i % 26}ed$i","numBooks":${i % 4 + 1},"imagePath":${if (i % 3 == 0) "\"/x.jpg\"" else "null"}}""" }
+            "/api/libraries/" in path && "/series?" in path -> {
+                val page = path.substringAfter("&page=").substringBefore("&").toInt()
+                val all = (0 until 330).map { i -> val l = 'A' + i * 25 / 330; "$l Test Series ${i + 1}" }
+                all.withIndex().drop(page * 300).take(300).joinToString(",", """{"results":[""", "]}") { (i, n) -> """{"id":"se$i","name":"$n","books":[${(0..3).joinToString(",") { book(it, "Book ${it + 1}") }}]}""" }
+            }
             path.startsWith("/api/libraries?") || path == "/api/libraries" -> """{"libraries":[{"id":"l1","name":"Books","mediaType":"book"},{"id":"l2","name":"Podcasts","mediaType":"podcast"}]}"""
             "/api/me/items-in-progress" in path -> """{"libraryItems":[${books.mapIndexed { i, t -> book(i, t) }.joinToString(",")}]}"""
             path == "/api/me/listening-stats" -> {
@@ -84,6 +92,10 @@ class ScreensTest {
             path == "/api/me" && finishedSome -> { val now = System.currentTimeMillis(); """{"mediaProgress":[{"libraryItemId":"b0","isFinished":true,"finishedAt":$now,"duration":56000,"episodeId":null},{"libraryItemId":"b1","isFinished":true,"finishedAt":${now - 86400000L},"duration":24000,"episodeId":null},{"libraryItemId":"b2","isFinished":true,"finishedAt":${now - 172800000L},"duration":25000,"episodeId":null},{"libraryItemId":"pod","isFinished":true,"finishedAt":$now,"episodeId":"e1"}]}""" }
             path == "/api/me" -> """{"mediaProgress":[{"libraryItemId":"b0","progress":0.44,"duration":56000,"currentTime":24800},{"libraryItemId":"b1","progress":0.66,"duration":24000,"currentTime":15900},{"libraryItemId":"b2","progress":0.28,"duration":25000,"currentTime":7000}],"bookmarks":[]}"""
             "/recent-episodes" in path -> """{"episodes":[{"id":"e1","libraryItemId":"pod","title":"Test Episode","duration":2880,"podcast":{"metadata":{"title":"Test Podcast"}}}]}"""
+            manyBooks && "/api/libraries/l1/items" in path && "sort=media.metadata.title" in path -> {
+                val page = path.substringAfter("&page=").substringBefore("&").toInt()
+                (page * 1000 until minOf(1040, (page + 1) * 1000)).joinToString(",", """{"results":[""", "]}") { i -> book(i + 100, "${'A' + i * 25 / 1040} Book ${i + 1}") }
+            }
             "/api/libraries/" in path && "/items" in path -> """{"results":[${books.mapIndexed { i, t -> book(i, t) }.joinToString(",")}]}"""
             path.startsWith("/api/items/b0?") -> """{"id":"b0","mediaType":"book","userMediaProgress":{"progress":0.44,"currentTime":24800},"media":{"duration":56000,"metadata":{"title":"Dracula","authorName":"Bram Stoker","narratorName":"Test Reader","description":"<p>A test description that runs on for a good while, so there is something to fold away until you ask for more of it.</p><p>It has a second paragraph too, with plenty of extra words to push it well past the five lines that are shown to begin with.</p><p>And a third, just to be certain that the Read more button really has a reason to be there on this page.</p>","subtitle":"A test subtitle","authors":[{"id":"au1","name":"Bram Stoker"}],"narrators":["Test Reader","Second Reader","Third Reader","Fourth Reader"],"series":[{"id":"se1","name":"Gothic Classics","sequence":"2"}],"genres":["Horror","Classics","Gothic"],"publisher":"Test Publisher","publishedDate":"2026-11-05","language":"English","asin":"B000TEST01"},"chapters":[${(0 until 24).joinToString(",") { "{\"title\":\"Chapter ${it + 1}\",\"start\":${it * 2300},\"end\":${(it + 1) * 2300}}" }}]}}"""
             path.startsWith("/api/search/books") -> if ("B000TEST01" in path) """[{"title":"Something else","asin":"B0OTHER","rating":"1.0"},{"title":"Dracula","asin":"B000TEST01","rating":"4.3"}]""" else "[]"
@@ -97,7 +109,7 @@ class ScreensTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(r: RecordedRequest): MockResponse {
                 val p = r.path!!; asked += p
-                if ("getCoverArt" in p || "/cover" in p) return MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(art[Math.floorMod(p.substringAfter("&id=").substringBefore("&").hashCode() + p.substringAfter("/items/").take(2).hashCode(), art.size)].readBytes()))
+                if ("getCoverArt" in p || "/cover" in p || "/api/authors/" in p) return MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(art[Math.floorMod(p.substringAfter("&id=").substringBefore("&").hashCode() + p.substringAfter("/items/").take(2).hashCode(), art.size)].readBytes()))
                 return reply(p)?.let { MockResponse().setBody(it) } ?: MockResponse().setResponseCode(404)
             }
         }
@@ -270,6 +282,30 @@ class ScreensTest {
     }
     @Test fun ratingsCanBeSwitchedOff() { signIn(); Session.prefs.bookRatings = false; show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("Carry on"); wait("BY"); assertTrue(asked.none { "/api/search/books" in it }) }
     @Test fun tappingAnAuthor() { signIn(); show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("BY"); ui.onNodeWithText("Bram Stoker").performScrollTo().performClick(); wait("Treasure Island"); assertTrue(asked.any { "filter=authors." in it }) }
+    @Test fun lettersInAllBooks() {
+        signIn(); manyBooks = true; show(Nav().apply { switch(true); tab(Tab.Library) }); wait("A Book 1"); shot("all-books")
+        fun letter(c: String) = ui.onNode(androidx.compose.ui.test.hasContentDescription("Jump to $c"))
+        letter("M").performTouchInput { down(center); up() }; ui.waitForIdle(); wait("M Book 501"); shot("all-books-m")
+        // Past the first thousand.
+        letter("Y").performTouchInput { down(center); up() }; ui.waitForIdle(); wait("Y Book 1000"); letter("Z").performTouchInput { down(center); up() }; ui.waitForIdle(); wait("Y Book 1040")
+    }
+    @Test fun authorsPage() {
+        signIn(); show(Nav().apply { switch(true) }); wait("Bookmarks"); assertTrue(ui.onAllNodes(hasText("Podcasts")).fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithText("Authors").performScrollTo().performClick(); wait("Ann Zed0"); shot("authors")
+        fun letter(c: String) = ui.onNode(androidx.compose.ui.test.hasContentDescription("Jump to $c"))
+        letter("T").performTouchInput { down(center); up() }; ui.waitForIdle(); wait("Tnn Ged19")
+        ui.onNodeWithText("Surname").performClick(); wait("Znn Aed25"); assertTrue(Session.prefs.authorsBySurname); shot("authors-surname")
+        ui.onNodeWithText("Znn Aed25").performClick(); ui.waitUntil(10_000) { asked.any { "filter=authors." in it } }
+    }
+    @Test fun lettersInSeries() {
+        signIn(); show(Nav().apply { switch(true); go(Page.SeriesList(BookLibrary("l1", "Books", false))) }); wait("A Test Series 1"); shot("series-top")
+        fun letter(c: String) = ui.onNode(androidx.compose.ui.test.hasContentDescription("Jump to $c"))
+        letter("M").performTouchInput { down(center); up() }; ui.waitForIdle(); wait("M Test Series 160")
+        // Nothing starts with Z, so it goes to the end, past the first 300.
+        letter("Z").performTouchInput { down(center); up() }; ui.waitForIdle(); wait("Y Test Series 330")
+        letter("P").performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(0f, 2f)) }; ui.waitForIdle(); ui.onRoot().captureRoboImage("build/screens/series-letter.png")
+        letter("P").performTouchInput { up() }; shot("series-p"); assertTrue(asked.any { "/series?" in it && "page=1" in it })
+    }
     @Test fun library() { signIn(); show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 1 }); wait("Test Album 1"); shot("library") }
     @Test fun themes() { signIn(); show(Nav().apply { go(Page.Themes) }); wait("Neon glow"); shot("themes") }
     @Test fun lightTheme() { signIn(); Session.prefs.theme = "Light"; Look.load(); show(); wait("Your mixes"); shot("home-light") }
