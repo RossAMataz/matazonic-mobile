@@ -76,6 +76,8 @@ data class Song(
     val converted: Boolean = false,
     /** Which disc of the album, or 0 when unknown. */
     val disc: Int = 0,
+    /** Who the album is by, when the server says. */
+    val albumArtist: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("title", title); put("artist", artist); put("album", album); put("coverArt", coverArt ?: "")
@@ -254,19 +256,23 @@ class Subsonic(
         return id
     }
 
-    suspend fun search(query: String): SearchResult {
-        if (allowed.isNotEmpty()) {
-            val parts = coroutineScope { allowed.map { async { searchIn(query, it) } }.awaitAll() }
-            return SearchResult(
-                parts.flatMap { it.artists }.distinctBy { it.id }, parts.flatMap { it.albums }.distinctBy { it.id },
-                parts.flatMap { it.songs }.distinctBy { it.id },
-            )
-        }
-        return searchIn(query, null)
+    /**
+     * The server ranks every song with these words anywhere, album names included, and only sends the first few. "in the fire" can
+     * be swamped by an album called Fire in the Booth, so the exact words are asked for as well and the closest names go first.
+     */
+    suspend fun search(query: String): SearchResult = coroutineScope {
+        val q = query.replace("\"", " ").trim()
+        val folders: List<String?> = allowed.toList().ifEmpty { listOf(null) }
+        val exact = if (q.contains(' ')) folders.map { f -> async { try { searchIn("\"$q\"", f) } catch (e: java.io.IOException) { null } catch (e: SubsonicException) { null } } } else emptyList()
+        val parts = folders.map { async { searchIn(q, it) } }.awaitAll().let { usual -> exact.awaitAll().filterNotNull() + usual }
+        SearchResult(
+            closest(q, parts.flatMap { it.artists }.distinctBy { it.id }) { it.name to "" }, closest(q, parts.flatMap { it.albums }.distinctBy { it.id }) { it.name to it.artist },
+            closest(q, parts.flatMap { it.songs }.distinctBy { it.id }) { it.title to it.artist },
+        )
     }
 
     private suspend fun searchIn(query: String, folder: String?): SearchResult {
-        val p = mutableListOf("query" to query, "artistCount" to "12", "albumCount" to "20", "songCount" to "30")
+        val p = mutableListOf("query" to query, "artistCount" to "12", "albumCount" to "20", "songCount" to "100")
         if (folder != null) p += "musicFolderId" to folder
         val o = call("search3", p)
             .optJSONObject("searchResult3") ?: return SearchResult(emptyList(), emptyList(), emptyList())
@@ -498,6 +504,7 @@ private fun parseSong(o: JSONObject) = Song(
     rating = o.optInt("userRating"),
     bitDepth = o.optInt("bitDepth"),
     disc = o.optInt("discNumber"),
+    albumArtist = o.optString("displayAlbumArtist"),
 )
 
 private fun parsePlaylist(o: JSONObject) = Playlist(

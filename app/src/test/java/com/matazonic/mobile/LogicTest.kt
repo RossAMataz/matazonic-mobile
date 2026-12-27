@@ -26,7 +26,40 @@ class LogicTest {
         assertEquals(listOf("2 Fast", "12 Miles Below", "Book 1", "Book 2", "Book 10: The End", "Book 11"), byLetter(listOf("Book 11", "Book 10: The End", "12 Miles Below", "Book 2", "Book 1", "2 Fast")) { it })
         assertEquals(0, placeOf('#', names)); assertEquals(2, placeOf('D', names)); assertEquals(2, placeOf('B', names)); assertEquals(5, placeOf('Z', names))
     }
+    @Test fun closestNamesFirst() {
+        val songs = listOf("Fire in the Booth 1" to "Akala", "Into the Fire" to "Bryan Adams", "In the Fire of Night" to "X", "Stood in the Fire" to "Y", "In the Fire (feat. Giggs)" to "Dave")
+        assertEquals(listOf("In the Fire (feat. Giggs)", "In the Fire of Night", "Stood in the Fire", "Fire in the Booth 1", "Into the Fire"), closest("in the fire", songs) { it }.map { it.first })
+        assertEquals("In the Fire (feat. Giggs)", closest("in the fire dave", songs) { it }.first().first); assertEquals("Were", closest("we’re", listOf("Weren't" to "", "Were" to "")) { it }.first().first)
+    }
+    @Test fun artistsWithTwoNames() {
+        fun s(t: String, a: String, d: Int) = Song("$t/$a", t, a, "", null, d, 1)
+        fun w(t: String, a: String, d: Int) = Wanted(t, a, d)
+        // A known pair is certain straight away, and beats the same title by someone else.
+        assertEquals(listOf("Psycho/Dave", "Psycho/Akala"), SongMatch.rank(w("Psycho", "Santan Dave", 247), listOf(s("Psycho", "Akala", 246), s("Psycho", "Dave", 248))).map { it.first.id })
+        assertEquals(Sure.Yes, SongMatch.check(w("Psycho", "Santan Dave", 247), s("Psycho", "Dave", 248))); assertEquals(Sure.Yes, SongMatch.check(w("System (feat. WizKid)", "Santan Dave", 181), s("System", "Dave feat. Wizkid", 181)))
+        assertTrue("system dave" in SongMatch.searches(w("System (feat. WizKid)", "Santan Dave", 181)))
+        // Any other pair with one name inside the other is only a maybe, until two songs agree.
+        val a = w("One", "Flowdan Smith", 100); val b = w("Two", "Flowdan Smith", 200); assertEquals(Sure.Maybe, SongMatch.check(a, s("One", "Flowdan", 101)))
+        fun f(x: Wanted, y: Song) = x to SongMatch.rank(x, listOf(y))
+        assertEquals(emptyMap<String, String>(), SongMatch.learn(listOf(f(a, s("One", "Flowdan", 101))))); assertEquals(mapOf("flowdan smith" to "flowdan"), SongMatch.learn(listOf(f(a, s("One", "Flowdan", 101)), f(b, s("Two", "Flowdan", 199)))))
+        assertEquals(emptyMap<String, String>(), SongMatch.learn(listOf(f(a, s("One", "Karaoke Kings", 100)), f(b, s("Two", "Karaoke Kings", 200)))))
+        assertFalse(SongMatch.kin("dj khaled", "dj snake")); assertFalse(SongMatch.kin("queen", "queens of the stone age")); assertFalse(SongMatch.kin("the king", "king"))
+    }
+    @Test fun ownAlbumBeforeCompilations() {
+        fun s(id: String, album: String, by: String, d: Int, bits: Int = 16, artist: String = "Dave feat. MoStack") = Song(id, "No Words", artist, album, null, d, 1, suffix = "flac", bitDepth = bits, samplingRate = 44100, albumArtist = by)
+        val now = s("now", "Now That’s What I Call Music! 99", "Various Artists", 230, 24); val hits = s("hits", "Greatest Hits", "Dave", 231); val own = s("own", "No Words", "Dave", 233)
+        fun best(w: Wanted, vararg of: Song) = SongMatch.rank(w, of.toList()).map { it.first.id }
+        val w = Wanted("No Words (feat. MoStack)", "Santan Dave", 230)
+        // About as good on length: the artist's own first, however nice the compilation's copy is.
+        assertEquals(listOf("own", "hits", "now"), best(w, now, hits, own)); assertEquals(listOf("own", "now"), best(w.copy(seconds = 0), now, own))
+        // The radio edit is plainly the one on the list, or it's the only copy.
+        assertEquals(listOf("now", "own"), best(w.copy(seconds = 200), now.copy(duration = 200), own.copy(duration = 219))); assertEquals(listOf("now"), best(w, now))
+        // The list asks for that very album.
+        assertEquals("hits", best(w.copy(album = "Greatest Hits"), now, own, hits).first())
+        assertEquals(0, SongMatch.compiled(own.copy(albumArtist = ""))); assertEquals(2, SongMatch.compiled(own.copy(album = "Trap Party", albumArtist = "DJ Someone"))); assertEquals(2, SongMatch.compiled(now.copy(albumArtist = "")))
+    }
     @Test fun usualMixCovers() {
+        for (n in listOf("Hi Res", "Hi-Res", "HiRes", "High-Res Audio", "High Resolution", "hi_res", "Hi-Res Rock")) assertEquals(n, R.drawable.mix_hires, MixArt.bundled(n))
         assertEquals(R.drawable.mix_rock, MixArt.forGenre("Classic Rock")); assertEquals(R.drawable.mix_punk, MixArt.forGenre("Grunge")); assertEquals(R.drawable.mix_soul, MixArt.forGenre("R&B")); assertEquals(R.drawable.mix_generic, MixArt.forGenre("Polka"))
     }
     @Test fun collapsedSeries() {

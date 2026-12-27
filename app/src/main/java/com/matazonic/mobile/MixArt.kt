@@ -1,8 +1,9 @@
 package com.matazonic.mobile
 
-/** Picks a picture for a genre mix from the genre's name (original artwork bundled with the app). */
+/** Picks a picture for a genre mix from the genre's name (the artwork is bundled with the app). */
 object MixArt {
     private val rules: List<Pair<List<String>, Int>> = listOf(
+        listOf("hi res", "hi-res", "hires", "high res", "high-res", "highres") to R.drawable.mix_hires,
         listOf("nownum", "now that", "now 1", "now 2", "now 3", "now 4", "now 5", "now 6", "now 7", "now 8", "now 9", "chart", "hits") to R.drawable.mix_nownum,
         listOf("christmas", "xmas", "holiday", "festive") to R.drawable.mix_christmas,
         listOf("kid", "children", "nursery", "disney") to R.drawable.mix_kids,
@@ -56,8 +57,9 @@ object MixArt {
     /** Your own cover for this genre if you have one, or the app's picture. */
     fun forGenre(name: String): Any {
         val usual = bundled(name)
-        // One made for exactly this kind of music comes first: gospel.jpg for gospel, grunge.jpg for grunge.
-        own.keys.filter { it !in ownNames.values && name.lowercase().contains(it) }.maxByOrNull { it.length }?.let { return own.getValue(it) }
+        // One made for exactly this kind of music comes first: gospel.jpg for gospel, hires.jpg for "Hi Res", "Hi-Res" or "HiRes".
+        val plain = name.lowercase().filter(Char::isLetterOrDigit)
+        own.keys.filter { it !in ownNames.values && plain.contains(it) }.maxByOrNull { it.length }?.let { return own.getValue(it) }
         val key = ownNames[usual] ?: return usual
         val fits = onlyFor[key]?.any { name.lowercase().contains(it) } ?: true
         return own[key]?.takeIf { fits } ?: usual

@@ -79,8 +79,14 @@ object Importer {
             try {
                 val list = read()
                 name = list.name; cut = list.cut; picture = list.picture; total = list.songs.size; working = "Finding your songs…"
-                val few = Semaphore(5)
-                picks = coroutineScope { list.songs.map { w -> async { few.withPermit { Pick(w, SongMatch.find(api, w)) }.also { done++ } } }.awaitAll() }
+                val few = Semaphore(5); val shelf = ArtistShelf(api)
+                val first = coroutineScope { list.songs.map { w -> async { few.withPermit { w to SongMatch.find(api, w, shelf) }.also { done++ } } }.awaitAll() }
+                // Someone can be Santan Dave there and Dave here. Once that's clear from a few songs, the rest are looked for again under your name for them.
+                val alias = SongMatch.learn(first)
+                picks = coroutineScope { first.map { (w, r) -> async {
+                    val too = if (r.firstOrNull()?.second == Sure.Yes) emptyList() else SongMatch.names(w.artist).mapNotNull { alias[it] }
+                    Pick(w, if (too.isEmpty()) r else few.withPermit { SongMatch.find(api, w.copy(artist = (too + w.artist).joinToString(", ")), shelf) }.ifEmpty { r })
+                } }.awaitAll() }
             } catch (e: CancellationException) { throw e } catch (e: Exception) { android.util.Log.w("Matazonic", "Import failed", e); error = friendly(e) }
             working = null
         }

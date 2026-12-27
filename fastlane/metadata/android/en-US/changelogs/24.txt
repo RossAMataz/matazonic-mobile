@@ -1,0 +1,4 @@
+• Search puts the closest song names first, and no longer hides songs behind albums with similar names
+• Importing a playlist finds songs that the server's search misses
+• Importing a playlist knows when an artist goes by another name, like Santan Dave and Dave
+• When you have a song more than once, an import picks the artist's own album over a compilation

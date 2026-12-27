@@ -57,6 +57,9 @@ class ScreensTest {
     private var shelfSeries = false
     private var everyGenre = false
     private var plays = false
+    private var crowded = false
+    private var twoNames = false
+    private var lostIndex = false
     private val chart get() = (listOf("Dracula" to "Bram Stoker", "Frankenstein" to "Test Author 3", "A Test Book With Quite a Long Name (Unabridged)" to "Someone New") + (4..25).map { "Chart Book $it" to if (it == 14) "Test Author 2" else "Chart Author $it" })
         .mapIndexed { i, (t, a) -> """{"id":"c$i","name":"$t","artistName":"$a","releaseDate":"2026-11-05","artworkUrl100":"${url()}/items/${i + 10}/cover/100x100bb.png","url":"https://books.apple.com/x","genres":[{"name":"Horror"},{"name":"Audiobooks"}]}""" }.joinToString(",", """{"feed":{"results":[""", "]}}")
     private val books = listOf("Dracula", "The War of the Worlds", "Treasure Island", "Frankenstein")
@@ -65,13 +68,21 @@ class ScreensTest {
         fun sub(x: String) = """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.54.3 (abc)"$x}}"""
         return when {
             path == "/status" -> """{"serverVersion":"2.17.5"}"""
+            twoNames && "/rest/getArtists" in path -> sub(""","artists":{"index":[]}""")
+            twoNames && "/rest/search3" in path -> {
+                val q = java.net.URLDecoder.decode(path.substringAfter("query=").substringBefore("&"), "UTF-8").replace("\"", ""); fun s(t: String, a: String, d: Int) = """{"id":"$t$a","title":"$t","artist":"$a","duration":$d}"""
+                sub(""","searchResult3":{"song":[${when (q) { "alpha" -> s("Alpha", "Flowdan", 101); "bravo" -> s("Bravo", "Flowdan", 102); "system flowdan" -> s("System", "Flowdan feat. Guest", 103); "psycho flowdan" -> s("Psycho", "Flowdan", 104); "psycho" -> s("Psycho", "Akala", 105); else -> "" }}]}""")
+            }
+            crowded && "/rest/getArtists" in path -> sub(""","artists":{"index":[{"name":"D","artist":[{"id":"ar77","name":"Dave","albumCount":1}]}]}""")
+            crowded && "/rest/getArtist?" in path -> sub(""","artist":{"id":"ar77","name":"Dave","album":[{"id":"al77","name":"Alone","artist":"Dave"}]}""")
+            crowded && "/rest/getAlbum?" in path -> sub(""","album":{"id":"al77","name":"Alone","artist":"Dave","song":[{"id":"dave","title":"In the Fire","artist":"Dave","album":"Alone","duration":423,"albumId":"al77"}]}""")
             "/rest/getArtists" in path -> sub(""","artists":{"index":[{"name":"T","artist":[{"id":"ar1","name":"Test Artist","albumCount":3}]}]}""")
             "/rest/getArtist?" in path -> sub(""","artist":{"id":"ar1","name":"Test Artist","album":${list(5, ::album)}}""")
             "/rest/ping" in path -> if ("u=bad" in path) """{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}""" else sub("")
             "/rest/getMusicFolders" in path -> sub(""","musicFolders":{"musicFolder":[{"id":"1","name":"Celtic"},{"id":"2","name":"Dance Collection"},{"id":"3","name":"Hi Res"},{"id":"4","name":"Soundtracks"},{"id":"5","name":"Xmas"}]}""")
             plays && "type=frequent" in path -> sub(""","albumList2":{"album":[${(1..8).joinToString(",") { album(it).dropLast(1) + ""","playCount":${if (it > 4) 0 else 300 - it * 31}}""" }}]}""")
             "/rest/getAlbumList2" in path -> sub(""","albumList2":{"album":${if ("offset=0" in path) list(12, ::album) else "[]"}}""")
-            "/rest/getGenres" in path && everyGenre -> listOf("Rock", "Pop", "Metal", "Hip Hop", "Now 90", "Country", "Christmas", "Dance", "Punk", "Folk", "Blues", "R&B", "Grunge", "Gospel").withIndex().joinToString(",", """{"subsonic-response":{"status":"ok","genres":{"genre":[""", "]}}}") { (i, g) -> """{"value":"$g","albumCount":${90 - i}}""" }
+            "/rest/getGenres" in path && everyGenre -> listOf("Hi Res", "Rock", "Pop", "Metal", "Hip Hop", "Now 90", "Country", "Christmas", "Dance", "Punk", "Folk", "Blues", "R&B", "Grunge", "Gospel").withIndex().joinToString(",", """{"subsonic-response":{"status":"ok","genres":{"genre":[""", "]}}}") { (i, g) -> """{"value":"$g","albumCount":${90 - i}}""" }
             "/rest/getGenres" in path -> sub(""","genres":{"genre":[{"value":"Rock","albumCount":90},{"value":"Metal","albumCount":50},{"value":"Electronic","albumCount":30}]}""")
             "/rest/getAlbum?" in path && mixedQuality -> {
                 val n = path.substringAfter("&id=al").substringBefore("&").toInt()
@@ -86,6 +97,10 @@ class ScreensTest {
             "/rest/getPlaylist?" in path -> sub(""","playlist":{"id":"p1","name":"Test Playlist","songCount":1,"entry":[${song(2)}]}""")
             "/rest/createPlaylist" in path -> sub(""","playlist":{"id":"p9","name":"Road Trip","songCount":2}""")
             "/rest/getPlaylists" in path -> sub(""","playlists":{"playlist":[{"id":"p1","name":"Test Playlist","songCount":4,"coverArt":"al-2"}]}""")
+            crowded && "/rest/search3" in path -> { val q = java.net.URLDecoder.decode(path.substringAfter("query=").substringBefore("&"), "UTF-8")
+                val dave = """{"id":"dave","title":"In the Fire","artist":"Dave","album":"Alone","duration":423,"albumId":"al77"}"""
+                val booth = (1..100).joinToString(",") { """{"id":"f$it","title":"Fire in the Booth $it","artist":"Akala","album":"Fire In The Booth","duration":400,"albumId":"al9"}""" }
+                sub(""","searchResult3":{"song":[${if (lostIndex) "" else if (q.startsWith("\"")) dave else booth}]}""") }
             "/rest/search3" in path -> sub(""","searchResult3":{"artist":[{"id":"ar1","name":"Test Artist"}],"album":${list(4, ::album)},"song":${list(5, ::song)}}""")
             path.startsWith("/api/libraries/") && path.endsWith("/authors") -> (0 until 78).joinToString(",", """{"authors":[""", "]}") { i -> """{"id":"au$i","name":"${'A' + i % 26}nn ${'Z' - i % 26}ed$i","numBooks":${i % 4 + 1},"imagePath":${if (i % 3 == 0) "\"/x.jpg\"" else "null"}}""" }
             shelfSeries && "/series?" in path -> """{"results":[{"id":"sA","name":"A Big Saga","books":[${(100..111).joinToString(",") { book(it, "x") }}]},{"id":"sB","name":"A Blue Trilogy","books":[${(115..117).joinToString(",") { book(it, "x") }}]},{"id":"sC","name":"Alone","books":[${book(120, "x")}]}]}"""
@@ -344,6 +359,22 @@ class ScreensTest {
     @Test fun topFiveOfOneLibrary() {
         signIn(); plays = true; show(); wait("Celtic"); ui.onNodeWithText("Celtic").performClick(); wait("Picked Song 1"); assertTrue(asked.any { it.startsWith("/api/song?") && it.endsWith("&library_id=1") }); Session.prefs.libraries = emptySet()
     }
+    @Test fun searchFindsTheExactSong() {
+        signIn(); crowded = true; show(Nav().apply { tab(Tab.Search) }); wait("Search"); ui.onNodeWithText("Songs, albums and artists").performTextInput("in the fire"); wait("In the Fire"); shot("search-exact")
+        assertTrue(ui.onNodeWithText("In the Fire").fetchSemanticsNode().boundsInRoot.top < ui.onNodeWithText("Fire in the Booth 1").fetchSemanticsNode().boundsInRoot.top)
+    }
+    @Test fun importFindsWhatSearchCannot() {
+        signIn(); crowded = true; lostIndex = true; val api = Session.api!!; val shelf = ArtistShelf(api)
+        fun find(t: String, a: String) = kotlinx.coroutines.runBlocking { SongMatch.find(api, Wanted(t, a, 424), shelf) }
+        assertEquals("dave" to Sure.Yes, find("In The Fire (feat. Fredo)", "Dave, Fredo").single().let { it.first.id to it.second }); assertTrue(find("Hangman", "Dave").isEmpty())
+        assertEquals(1, asked.count { "/rest/getArtists" in it }); assertEquals(1, asked.count { "/rest/getAlbum?" in it })
+    }
+    @Test fun importLearnsAnotherName() {
+        signIn(); twoNames = true; show(Nav().apply { go(Page.Import) }); wait("Find my songs")
+        // The first two are found under a similar name; the third only turns up when asked for under that name.
+        Importer.start("Reading") { SongList("Live", listOf(Wanted("Alpha", "Flowdan Smith", 101), Wanted("Bravo", "Flowdan Smith", 102), Wanted("System", "Flowdan Smith", 103), Wanted("Psycho", "Flowdan Smith", 104))) }
+        wait("4 found"); assertEquals(listOf("Flowdan", "Flowdan", "Flowdan feat. Guest", "Flowdan"), Importer.songs.map { it.artist }); Importer.reset()
+    }
     @Test fun topFiveJoinsAnOldLayout() {
         val p = Session.prefs; val old = listOf(RowSpec("a", Source(Kind.Newest)), RowSpec("b", Source(Kind.Random), on = false))
         p.musicRows = Layout.encode(old); p.layoutVersion = 2; Layout.load()
@@ -352,10 +383,11 @@ class ScreensTest {
     }
     @Test fun ownMixCovers() {
         val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>(); val dir = java.io.File(app.filesDir, "covers").apply { mkdirs() }
-        listOf("rock", "punk", "rnb", "folk", "grunge").forEach { java.io.File(dir, "$it.jpg").writeText("x") }
+        listOf("rock", "punk", "rnb", "folk", "grunge", "hires").forEach { java.io.File(dir, "$it.jpg").writeText("x") }
         try {
             MixArt.init(app); fun own(g: String) = (MixArt.forGenre(g) as? java.io.File)?.name
             assertEquals("rock.jpg", own("Hard Rock")); assertEquals("punk.jpg", own("Punk Rock")); assertEquals("rnb.jpg", own("R&B")); assertEquals("folk.jpg", own("Indie Folk"))
+            listOf("Hi Res", "Hi-Res", "HiRes", "Hi-Res Audio").forEach { assertEquals(it, "hires.jpg", own(it)) }
             assertEquals("grunge.jpg", own("Grunge")); assertEquals("grunge.jpg", own("Grunge Rock")); assertEquals(R.drawable.mix_punk, MixArt.forGenre("Emo")); assertEquals(R.drawable.mix_soul, MixArt.forGenre("Motown")); assertEquals(R.drawable.mix_folk, MixArt.forGenre("Acoustic")); assertEquals(R.drawable.mix_jazz, MixArt.forGenre("Jazz"))
         } finally { dir.deleteRecursively(); MixArt.init(app) }
     }
