@@ -25,15 +25,18 @@ import kotlinx.coroutines.launch
 /** # for numbers and anything else, then A to Z. */
 val alphabet: List<Char> = listOf('#') + ('A'..'Z')
 
+/** Without any quotes or brackets it starts with, so 'Salem's Lot is with the S's. */
+private fun filed(name: String) = name.trim().let { n -> n.dropWhile { !it.isLetterOrDigit() }.ifEmpty { n } }
+
 /** The letter a name is filed under. É counts as E. */
 fun letterOf(name: String): Char =
-    java.text.Normalizer.normalize(name.trim(), java.text.Normalizer.Form.NFD).firstOrNull()?.uppercaseChar()?.takeIf { it in 'A'..'Z' } ?: '#'
+    java.text.Normalizer.normalize(filed(name), java.text.Normalizer.Form.NFD).firstOrNull()?.uppercaseChar()?.takeIf { it in 'A'..'Z' } ?: '#'
 
 private val digits = Regex("\\d+")
 
 /** Same order as the letters down the side, whatever order the server sent. Book 2 comes before Book 10. */
 fun <T> byLetter(list: List<T>, name: (T) -> String): List<T> = list
-    .map { x -> val n = name(x).trim(); Triple(alphabet.indexOf(letterOf(n)), digits.replace(n) { it.value.trimStart('0').padStart(12, '0') }, x) }
+    .map { x -> val n = filed(name(x)); Triple(alphabet.indexOf(letterOf(n)), digits.replace(n) { it.value.trimStart('0').padStart(12, '0') }, x) }
     .sortedWith(compareBy<Triple<Int, String, T>> { it.first }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.second }).map { it.third }
 
 /** Where to go for a letter: its first name, or the nearest one after it (or before, at the end) when nothing starts with it. */

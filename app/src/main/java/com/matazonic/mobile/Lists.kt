@@ -35,15 +35,18 @@ fun TopBar(title: String, nav: Nav, end: @Composable RowScope.() -> Unit = {}) =
 @Composable
 private fun TabTitle(t: String) = Txt(t, 28.sp, 800, modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp))
 
+/** This many covers across on a phone, and more on a wide screen so they don't get huge. */
 @Composable
-internal fun CoverGrid(state: androidx.compose.foundation.lazy.grid.LazyGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(), modifier: Modifier = Modifier, content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit) = LazyVerticalGrid(
-    GridCells.Adaptive(when (Layout.columns) { 3 -> 105.dp; 4 -> 78.dp; else -> 150.dp }), modifier.fillMaxSize(), state, contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content,
-)
+internal fun CoverGrid(state: androidx.compose.foundation.lazy.grid.LazyGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(), modifier: Modifier = Modifier, across: Int = Layout.columns, content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit) {
+    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val gap = if (across >= 4) 9.dp else 14.dp
+    LazyVerticalGrid(GridCells.Fixed(if (wide < 550) across else (across * wide / 400f).toInt()), modifier.fillMaxSize(), state, contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(gap), content = content)
+}
 
 /** Fills its grid cell, whatever the phone's width. */
 @Composable
-internal fun GridCard(art: Any?, title: String, sub: String, round: Boolean = false, badge: Quality? = null, onClick: () -> Unit) =
-    BoxWithConstraints { CoverCard(art, title, sub, maxWidth, round = round, badge = badge, onClick = onClick) }
+internal fun GridCard(art: Any?, title: String, sub: String, round: Boolean = false, badge: Quality? = null, count: Int = 0, onClick: () -> Unit) =
+    BoxWithConstraints { CoverCard(art, title, sub, maxWidth, round = round, badge = badge, count = count, onClick = onClick) }
 
 // ---------------------------------------------------------------- songs
 
@@ -270,9 +273,9 @@ private fun MusicLibrary(nav: Nav) {
         listOf("Playlists", "Albums", "Artists", "Genres").forEachIndexed { i, t -> Pill(t, tab == i) { tab = i } }
     }
     when (tab) {
-        0 -> Loaded(load("playlists") { api.playlists() }, empty = "No playlists yet. Use a song's ⋮ menu to make one.") { all ->
+        0 -> Column { BigButton("Import a playlist", Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).fillMaxWidth(), Ic.plus, primary = false) { nav.go(Page.Import) }; Loaded(load("playlists") { api.playlists() }, empty = "No playlists yet. Import one, or use a song's ⋮ menu to make one.") { all ->
             LazyColumn(contentPadding = PaddingValues(vertical = 10.dp)) { items(all, key = { it.id }) { p -> ItemRow(api.coverUrl(p.coverArt), p.name, "${p.songCount} songs") { nav.go(Page.PlaylistPage(p.id, p.name)) } } }
-        }
+        } }
         1 -> AlbumGrid("alphabeticalByName", null, nav)
         2 -> Loaded(load("artists") { api.artists() }, empty = "No artists yet") { all ->
             LazyColumn(contentPadding = PaddingValues(vertical = 10.dp)) { items(all, key = { it.id }) { a -> ItemRow(api.coverUrl(a.coverArt), a.name, if (a.albumCount == 1) "1 album" else "${a.albumCount} albums", round = true) { nav.go(Page.ArtistPage(a.id, a.name)) } } }
@@ -287,23 +290,10 @@ private fun MusicLibrary(nav: Nav) {
 private fun BookLibraries(nav: Nav) {
     if (!Session.prefs.booksOn) { Note("Sign in to your audiobooks from the Audiobooks home screen."); return }
     val libs = load("b-libs${Session.booksVersion}") { Books.libraries() }
-    var pick by remember { mutableIntStateOf(0) }
+    var pick by rememberSaveable { mutableIntStateOf(0) }
     Loaded(libs, empty = "No libraries yet") { all ->
         if (all.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { all.forEachIndexed { i, l -> Pill(l.name, i == pick) { pick = i } } }
         BooksGrid(all[pick.coerceIn(0, all.lastIndex)], nav)
-    }
-}
-
-@Composable
-fun BooksGrid(lib: BookLibrary, nav: Nav) = Loaded(load("b-items:${lib.id}") { Books.items(lib) }, empty = "Nothing in this library yet") { all ->
-    val books = remember(all) { byLetter(all) { it.title } }
-    val names = remember(books) { books.map { it.title } }
-    val letters = remember(names) { needsLetters(names) }
-    val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-    Box(Modifier.fillMaxSize()) {
-        // The letters take the place of the margin on that side.
-        CoverGrid(grid, Modifier.padding(end = if (letters) 18.dp else 0.dp)) { items(books, key = { it.id }) { b -> GridCard(Books.cover(b.id), b.title, b.author) { nav.go(Page.BookPage(b.id, b.title)) } } }
-        if (letters) Letters(names, grid)
     }
 }
 

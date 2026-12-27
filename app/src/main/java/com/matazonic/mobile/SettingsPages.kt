@@ -199,7 +199,7 @@ fun LayoutScreen(nav: Nav) = SettingsPage("Layout", nav) {
     Heading("Look")
     Card(Modifier.padding(horizontal = 16.dp)) {
         Choice("Cover size in rows", Layout.cover, listOf("small" to "Small", "medium" to "Medium", "large" to "Large")) { Layout.cover = it; p.coverSize = it }
-        Choice("Covers across in grids", Layout.columns, listOf(2 to "2", 3 to "3", 4 to "4")) { Layout.columns = it; p.gridColumns = it }
+        Choice("Covers across in grids", Layout.columns, listOf(2 to "2", 3 to "3", 4 to "4"), "The audiobook library has its own, at the top of the page") { Layout.columns = it; p.gridColumns = it }
         Toggle("Names under the bottom buttons", Layout.tabNames) { Layout.tabNames = it; p.tabNames = it }
         if (!book) {
             Toggle("Quality badges", Layout.badges, "Gold for 24-bit at 96 kHz and up, silver for other 24-bit") { Layout.badges = it; p.qualityBadges = it }
@@ -568,7 +568,7 @@ fun AccountsScreen(nav: Nav) = SettingsPage("Accounts", nav) {
         booksOut = false; if (Player.isBook) Player.stopAll(); BookAuth.signOut(); Session.refresh()
     }
     if (out) Confirm("Sign out of everything?", "This also removes music and books downloaded to this phone. Your settings and layout stay.", "Sign out", onNo = { out = false }) {
-        out = false; Player.stopAll(); BookAuth.signOut(); Downloads.clear(); Background.run(null) { withContext(Dispatchers.IO) { StreamCache.wipe() } }; p.signOut(); Recents.clear(); Qualities.clear(); pageCache.clear(); nav.reset(); Session.goOffline(false); Session.refresh()
+        out = false; Player.stopAll(); BookAuth.signOut(); Downloads.clear(); Background.run(null) { withContext(Dispatchers.IO) { StreamCache.wipe() } }; p.signOut(); Recents.clear(); Qualities.clear(); Importer.reset(); pageCache.clear(); nav.reset(); Session.goOffline(false); Session.refresh()
     }
 }
 

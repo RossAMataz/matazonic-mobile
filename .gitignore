@@ -14,3 +14,6 @@ keystore.properties
 
 # Private server addresses for the friends build: NEVER commit
 private.properties
+
+# Personal mix covers: NEVER commit
+my-covers/

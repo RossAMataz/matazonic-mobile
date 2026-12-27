@@ -270,6 +270,6 @@ private fun Details(d: BookDetail, nav: Nav) {
 fun BookListScreen(title: String, what: String, value: String, nav: Nav) = Column {
     TopBar(title, nav)
     Loaded(load("b-list:$what:$value") { Books.filtered(what, value) }, empty = "Nothing here yet") { all ->
-        CoverGrid { items(all, key = { it.id }) { b -> GridCard(Books.cover(b.id), b.title, b.author) { nav.go(Page.BookPage(b.id, b.title)) } } }
+        CoverGrid(across = if (what == "series") Layout.bookColumns else Layout.columns) { items(all, key = { it.id }) { b -> GridCard(Books.cover(b.id), b.title, b.author) { nav.go(Page.BookPage(b.id, b.title)) } } }
     }
 }

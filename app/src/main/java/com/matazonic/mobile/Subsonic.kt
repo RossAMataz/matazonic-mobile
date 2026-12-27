@@ -246,6 +246,14 @@ class Subsonic(
         call("createPlaylist", listOf("name" to name) + songIds.map { "songId" to it })
     }
 
+    /** A new playlist of any length, sent a hundred songs at a time. Gives back its id. */
+    suspend fun newPlaylist(name: String, songIds: List<String>): String? {
+        val o = call("createPlaylist", listOf("name" to name) + songIds.take(100).map { "songId" to it }).optJSONObject("playlist")
+        val id = o?.optString("id")?.takeIf { it.isNotBlank() } ?: playlists().filter { it.name == name }.maxByOrNull { if (it.songCount == songIds.take(100).size) 1 else 0 }?.id
+        if (songIds.size > 100) { if (id == null) throw SubsonicException("Only the first 100 songs were saved"); songIds.drop(100).chunked(100).forEach { addToPlaylist(id, it) } }
+        return id
+    }
+
     suspend fun search(query: String): SearchResult {
         if (allowed.isNotEmpty()) {
             val parts = coroutineScope { allowed.map { async { searchIn(query, it) } }.awaitAll() }
@@ -357,20 +365,33 @@ class Subsonic(
     // Navidrome's own API (the Subsonic one has no "most played songs" list).
     private var ndToken: String? = null
 
-    suspend fun topSongs(count: Int): List<Song> = songStats("playCount", "DESC", count).filter { it.playCount > 0 }.map { it.song }
+    /** Your most played songs, from these libraries or from all of them. */
+    suspend fun topSongs(count: Int, libraries: Set<String> = emptySet()): List<SongStat> = songStats("playCount", "DESC", count, libraries).filter { it.playCount > 0 }
+
+    private fun nativeToken(): String = ndToken ?: run {
+        val body = JSONObject().put("username", user).put("password", pass).toString().toRequestBody("application/json".toMediaType())
+        http.newCall(Request.Builder().url("$root/auth/login").post(body).build()).execute().use { r ->
+            if (!r.isSuccessful) throw SubsonicException("Signing in to Navidrome failed (${r.code})")
+            JSONObject(r.body?.string() ?: "{}").optString("token").ifEmpty { throw SubsonicException("No token") }
+        }
+    }.also { ndToken = it }
+
+    /** Gives a playlist its own picture. Needs Navidrome 0.61 or newer; false when the server won't take it. */
+    suspend fun setPlaylistPicture(id: String, picture: ByteArray, type: String): Boolean = withContext(Dispatchers.IO) {
+        for (go in 0..1) {
+            val body = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM).addFormDataPart("image", "cover." + type.substringAfter('/').replace("jpeg", "jpg"), picture.toRequestBody(type.toMediaType())).build()
+            val code = http.newCall(Request.Builder().url("$root/api/playlist/${Uri.encode(id)}/image").header("x-nd-authorization", "Bearer ${nativeToken()}").post(body).build()).execute().use { it.code }
+            if (code != 401) return@withContext code in 200..299
+            ndToken = null // The sign-in had run out: once more with a new one.
+        }
+        false
+    }
 
     /** Songs from Navidrome's own API, sorted by e.g. playCount, rating, createdAt or playDate. */
-    suspend fun songStats(sort: String, order: String, count: Int): List<SongStat> = withContext(Dispatchers.IO) {
-        val token = ndToken ?: run {
-            val body = JSONObject().put("username", user).put("password", pass).toString()
-                .toRequestBody("application/json".toMediaType())
-            http.newCall(Request.Builder().url("$root/auth/login").post(body).build()).execute().use { r ->
-                if (!r.isSuccessful) throw SubsonicException("Login for top songs failed (${r.code})")
-                JSONObject(r.body?.string() ?: "{}").optString("token").ifEmpty { throw SubsonicException("No token") }
-            }
-        }.also { ndToken = it }
+    suspend fun songStats(sort: String, order: String, count: Int, libraries: Set<String> = emptySet()): List<SongStat> = withContext(Dispatchers.IO) {
+        val token = nativeToken()
         val req = Request.Builder()
-            .url("$root/api/song?_start=0&_end=$count&_sort=$sort&_order=$order")
+            .url("$root/api/song?_start=0&_end=$count&_sort=$sort&_order=$order" + libraries.joinToString("") { "&library_id=" + Uri.encode(it) })
             .header("x-nd-authorization", "Bearer $token")
             .build()
         http.newCall(req).execute().use { r ->
@@ -429,6 +450,10 @@ class Music(val api: Subsonic, private val selected: () -> Set<String>) {
     suspend fun albumsBetween(from: Int, to: Int, size: Int = 60): List<Album> =
         perLibrary { api.albumList("byYear", size, it, extra = listOf("fromYear" to "$from", "toYear" to "$to")) }
             .flatten().distinctBy { it.id }.shuffled().take(size)
+
+    suspend fun topSongs(count: Int): List<SongStat> = api.topSongs(count, selected())
+
+    suspend fun topAlbums(count: Int): List<Album> = albums("frequent", count).filter { it.playCount > 0 }
 
     suspend fun randomSongs(size: Int = 100): List<Song> =
         perLibrary { api.randomSongs(size, it) }.flatten().shuffled().take(size)

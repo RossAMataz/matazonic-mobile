@@ -31,6 +31,8 @@ data class BookLibrary(val id: String, val name: String, val podcasts: Boolean)
 data class Book(
     val id: String, val title: String, val author: String, val podcast: Boolean,
     val progress: Double = 0.0, val left: Double = 0.0, val episodeId: String? = null, val episodeTitle: String? = null,
+    /** When it was added to the server, in ms, and the year it came out. 0 when unknown. */
+    val added: Long = 0, val year: Int = 0,
 )
 data class Episode(val id: String, val title: String, val duration: Double, val bookId: String = "", val podcast: String = "")
 data class Author(val id: String, val name: String, val books: Int, val picture: String?)
@@ -116,6 +118,7 @@ object Books {
             o.getString("id"), md.optString("title", "Untitled"), md.optString(if (pod) "author" else "authorName"), pod,
             left = media.optDouble("duration", 0.0).takeIf { !it.isNaN() } ?: 0.0,
             episodeId = ep?.optString("id"), episodeTitle = ep?.optString("title"),
+            added = o.optLong("addedAt"), year = Regex("\\d{4}").find(md.optString("publishedYear").ifBlank { md.optString("releaseDate") })?.value?.toInt() ?: 0,
         )
     }
 
@@ -138,7 +141,7 @@ object Books {
     suspend fun version(): String = withContext(Dispatchers.IO) { call("/status").optString("serverVersion") }
 
     suspend fun items(lib: BookLibrary, newest: Boolean = false, limit: Int = 1000, filter: String? = null, random: Boolean = false): List<Book> = withContext(Dispatchers.IO) {
-        val sort = if (newest) "addedAt&desc=1" else if (random) "random" else "media.metadata.title"
+        val sort = if (newest) "addedAt&desc=1" else if (random) "random" else if (filter?.startsWith("series.") == true) "sequence" else "media.metadata.title"
         val all = LinkedHashMap<String, Book>()
         // Everything is asked for a thousand at a time, so a big library isn't cut short.
         for (page in 0 until if (limit < 1000 || random) 1 else 50) {

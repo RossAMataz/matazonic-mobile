@@ -24,8 +24,8 @@ android {
         applicationId = "com.matazonic.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.9.2"
+        versionCode = 21
+        versionName = "0.13.0"
     }
     flavorDimensions += "edition"
     productFlavors {
@@ -46,6 +46,17 @@ android {
             buildConfigField("String", "WELCOME", quoted(privateProps.getProperty("welcome")))
             buildConfigField("boolean", "UPDATES", "false")
         }
+    }
+    // A personal version: the public one with your own mix covers in it. Only exists when the my-covers folder does.
+    if (rootProject.file("my-covers").exists()) {
+        productFlavors.create("mine") {
+            dimension = "edition"
+            buildConfigField("String", "MUSIC_URL", quoted(""))
+            buildConfigField("String", "BOOKS_URL", quoted(""))
+            buildConfigField("String", "WELCOME", quoted("Connect to your own server"))
+            buildConfigField("boolean", "UPDATES", "true")
+        }
+        sourceSets.getByName("mine") { assets.srcDir(rootProject.file("my-covers/assets")); manifest.srcFile("src/github/AndroidManifest.xml") }
     }
     signingConfigs {
         create("release") {

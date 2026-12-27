@@ -44,6 +44,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -288,12 +290,19 @@ fun ItemRow(art: Any?, title: String, sub: String, modifier: Modifier = Modifier
 
 /** A square cover with its name under it, for the sideways rows and grids. */
 @Composable
-fun CoverCard(art: Any?, title: String, sub: String, width: Dp, modifier: Modifier = Modifier, progress: Float? = null, round: Boolean = false, onLong: (() -> Unit)? = null, badge: Quality? = null, onClick: () -> Unit) {
-    Column(modifier.width(width).clip(RoundedCornerShape(12.dp)).combinedClickable(onLongClick = onLong, onClick = onClick)) {
-        Box { Cover(art, width, if (round) width / 2 else 14.dp); badge?.let { QualityBadge(it, (width * 0.24f).coerceIn(22.dp, 40.dp), Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 6.dp)) } }
+fun CoverCard(art: Any?, title: String, sub: String, width: Dp, modifier: Modifier = Modifier, progress: Float? = null, round: Boolean = false, onLong: (() -> Unit)? = null, badge: Quality? = null, count: Int = 0, onClick: () -> Unit) {
+    Column(modifier.width(width).clip(RoundedCornerShape(if (width < 80.dp) 3.dp else 12.dp)).combinedClickable(onLongClick = onLong, onClick = onClick)) {
+        Box { Cover(art, width, if (round) width / 2 else if (width < 80.dp) 9.dp else 14.dp); badge?.let { QualityBadge(it, (width * 0.24f).coerceIn(22.dp, 40.dp), Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 6.dp)) }
+            // How many books are behind this cover.
+            if (count > 0) { val h = if (width < 80.dp) 19.dp else 25.dp; Box(Modifier.align(Alignment.TopEnd).padding(if (width < 80.dp) 3.dp else 6.dp).height(h).widthIn(min = h).clip(RoundedCornerShape(h / 2)).background(Accent).padding(horizontal = 5.dp).clearAndSetSemantics { contentDescription = "$count books" }, contentAlignment = Alignment.Center) { Txt("$count", if (width < 80.dp) 11.sp else 13.sp, 800, Look.onAccent) } }
+        }
         if (progress != null) Bar(progress, Modifier.padding(top = 8.dp).fillMaxWidth(), track = PanelHi)
-        Txt(title, 14.sp, 700, modifier = Modifier.padding(top = 8.dp, start = 2.dp))
-        Txt(sub, 12.sp, color = Muted, modifier = Modifier.padding(top = 2.dp, start = 2.dp, bottom = 4.dp))
+        // Tiny covers only have room for the name.
+        if (width < 80.dp) Txt(title, if (width < 66.dp) 11.sp else 12.sp, 600, modifier = Modifier.padding(top = 4.dp, start = 1.dp), lines = 2)
+        else {
+            Txt(title, 14.sp, 700, modifier = Modifier.padding(top = 8.dp, start = 2.dp))
+            Txt(sub, 12.sp, color = Muted, modifier = Modifier.padding(top = 2.dp, start = 2.dp, bottom = 4.dp))
+        }
     }
 }
 

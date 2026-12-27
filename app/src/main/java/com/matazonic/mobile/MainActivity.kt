@@ -51,6 +51,7 @@ class MatazonicApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         Session.init(this)
+        MixArt.init(this)
         Look.load()
         Layout.load()
         Recents.load()
@@ -103,6 +104,7 @@ sealed interface Page {
     data class BookList(val title: String, val what: String, val value: String) : Page
     data class SeriesList(val lib: BookLibrary) : Page
     data object Authors : Page
+    data object Import : Page
 }
 
 /** Where you are: one of the four tabs, with any pages opened on top. */
@@ -149,6 +151,8 @@ class MainActivity : ComponentActivity() {
     private fun open(i: Intent?) {
         if (i?.getBooleanExtra("player", false) == true) nav.playerOpen = true
         if (i?.getBooleanExtra("updates", false) == true) nav.go(Page.Updates)
+        // A playlist shared from another music app. You press the button, so nothing is fetched just by sharing.
+        if (i?.action == Intent.ACTION_SEND) i.getStringExtra(Intent.EXTRA_TEXT)?.let { t -> Importer.reset(); Importer.link = PlaylistReader.linkIn(t) ?: t.take(500); nav.switch(false); nav.leavePlayer(); nav.go(Page.Import) }
     }
 
     override fun onStart() { super.onStart(); visible = true; Session.tryHome() }
@@ -254,4 +258,5 @@ private fun PageContent(p: Page, nav: Nav) = when (p) {
     is Page.BookList -> BookListScreen(p.title, p.what, p.value, nav)
     is Page.SeriesList -> SeriesScreen(p.lib, nav)
     Page.Authors -> AuthorsScreen(nav)
+    Page.Import -> ImportScreen(nav)
 }

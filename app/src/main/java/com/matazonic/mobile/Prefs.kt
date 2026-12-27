@@ -140,6 +140,10 @@ class Prefs(context: Context) {
     var libraryChips: Boolean get() = sp.getBoolean("chips", true); set(v) = put("chips", v)
     var coverSize: String get() = str("coverSize", "medium"); set(v) = put("coverSize", v)
     var gridColumns: Int get() = sp.getInt("columns", 2); set(v) = put("columns", v)
+    /** The audiobook library has its own size and order. */
+    var bookColumns: Int get() = sp.getInt("bookColumns", 3).coerceIn(2, 5); set(v) = put("bookColumns", v)
+    var collapseSeries: Boolean get() = sp.getBoolean("collapseSeries", false); set(v) = put("collapseSeries", v)
+    var bookOrder: String get() = str("bookOrder", "Title"); set(v) = put("bookOrder", v)
     var tabNames: Boolean get() = sp.getBoolean("tabNames", true); set(v) = put("tabNames", v)
     /** The gold, silver and neon quality badges. */
     var qualityBadges: Boolean get() = sp.getBoolean("badges", true); set(v) = put("badges", v)

@@ -3,6 +3,8 @@ package com.matazonic.mobile
 import android.app.Application
 import android.content.ComponentName
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -52,6 +54,9 @@ class ScreensTest {
     private var emptyYear = false
     private var mixedQuality = false
     private var manyBooks = false
+    private var shelfSeries = false
+    private var everyGenre = false
+    private var plays = false
     private val chart get() = (listOf("Dracula" to "Bram Stoker", "Frankenstein" to "Test Author 3", "A Test Book With Quite a Long Name (Unabridged)" to "Someone New") + (4..25).map { "Chart Book $it" to if (it == 14) "Test Author 2" else "Chart Author $it" })
         .mapIndexed { i, (t, a) -> """{"id":"c$i","name":"$t","artistName":"$a","releaseDate":"2026-11-05","artworkUrl100":"${url()}/items/${i + 10}/cover/100x100bb.png","url":"https://books.apple.com/x","genres":[{"name":"Horror"},{"name":"Audiobooks"}]}""" }.joinToString(",", """{"feed":{"results":[""", "]}}")
     private val books = listOf("Dracula", "The War of the Worlds", "Treasure Island", "Frankenstein")
@@ -64,7 +69,9 @@ class ScreensTest {
             "/rest/getArtist?" in path -> sub(""","artist":{"id":"ar1","name":"Test Artist","album":${list(5, ::album)}}""")
             "/rest/ping" in path -> if ("u=bad" in path) """{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}""" else sub("")
             "/rest/getMusicFolders" in path -> sub(""","musicFolders":{"musicFolder":[{"id":"1","name":"Celtic"},{"id":"2","name":"Dance Collection"},{"id":"3","name":"Hi Res"},{"id":"4","name":"Soundtracks"},{"id":"5","name":"Xmas"}]}""")
+            plays && "type=frequent" in path -> sub(""","albumList2":{"album":[${(1..8).joinToString(",") { album(it).dropLast(1) + ""","playCount":${if (it > 4) 0 else 300 - it * 31}}""" }}]}""")
             "/rest/getAlbumList2" in path -> sub(""","albumList2":{"album":${if ("offset=0" in path) list(12, ::album) else "[]"}}""")
+            "/rest/getGenres" in path && everyGenre -> listOf("Rock", "Pop", "Metal", "Hip Hop", "Now 90", "Country", "Christmas", "Dance", "Punk", "Folk", "Blues", "R&B", "Grunge", "Gospel").withIndex().joinToString(",", """{"subsonic-response":{"status":"ok","genres":{"genre":[""", "]}}}") { (i, g) -> """{"value":"$g","albumCount":${90 - i}}""" }
             "/rest/getGenres" in path -> sub(""","genres":{"genre":[{"value":"Rock","albumCount":90},{"value":"Metal","albumCount":50},{"value":"Electronic","albumCount":30}]}""")
             "/rest/getAlbum?" in path && mixedQuality -> {
                 val n = path.substringAfter("&id=al").substringBefore("&").toInt()
@@ -72,9 +79,17 @@ class ScreensTest {
                 sub(""","album":${album(n).dropLast(1)},"song":${list(3) { song(it).dropLast(1) + ""","bitDepth":$bits,"samplingRate":$rate}""" }}}""")
             }
             "/rest/getAlbum?" in path -> sub(""","album":${album(1).dropLast(1)},"song":${list(9, ::song)}}""")
+            plays && path.startsWith("/api/song?") -> (1..5).joinToString(",", "[", "]") { """{"id":"s$it","title":"${if ("library_id=" in path) "Picked" else "Loved"} Song $it","artist":"Test Artist $it","album":"Test Album 1","albumId":"al$it","duration":200,"playCount":${if (it == 5) 1 else 60 - it * 7}}""" }
+            path == "/auth/login" -> """{"token":"nd"}"""
+            path == "/api/playlist/p9/image" -> """{"status":"ok"}"""
+            "/rest/updatePlaylist" in path -> sub("")
+            "/rest/getPlaylist?" in path -> sub(""","playlist":{"id":"p1","name":"Test Playlist","songCount":1,"entry":[${song(2)}]}""")
+            "/rest/createPlaylist" in path -> sub(""","playlist":{"id":"p9","name":"Road Trip","songCount":2}""")
             "/rest/getPlaylists" in path -> sub(""","playlists":{"playlist":[{"id":"p1","name":"Test Playlist","songCount":4,"coverArt":"al-2"}]}""")
             "/rest/search3" in path -> sub(""","searchResult3":{"artist":[{"id":"ar1","name":"Test Artist"}],"album":${list(4, ::album)},"song":${list(5, ::song)}}""")
             path.startsWith("/api/libraries/") && path.endsWith("/authors") -> (0 until 78).joinToString(",", """{"authors":[""", "]}") { i -> """{"id":"au$i","name":"${'A' + i % 26}nn ${'Z' - i % 26}ed$i","numBooks":${i % 4 + 1},"imagePath":${if (i % 3 == 0) "\"/x.jpg\"" else "null"}}""" }
+            shelfSeries && "/series?" in path -> """{"results":[{"id":"sA","name":"A Big Saga","books":[${(100..111).joinToString(",") { book(it, "x") }}]},{"id":"sB","name":"A Blue Trilogy","books":[${(115..117).joinToString(",") { book(it, "x") }}]},{"id":"sC","name":"Alone","books":[${book(120, "x")}]}]}"""
+            shelfSeries && "sort=sequence" in path -> """{"results":[${(1..3).joinToString(",") { book(it, "Volume $it") }}]}"""
             "/api/libraries/" in path && "/series?" in path -> {
                 val page = path.substringAfter("&page=").substringBefore("&").toInt()
                 val all = (0 until 330).map { i -> val l = 'A' + i * 25 / 330; "$l Test Series ${i + 1}" }
@@ -94,7 +109,7 @@ class ScreensTest {
             "/recent-episodes" in path -> """{"episodes":[{"id":"e1","libraryItemId":"pod","title":"Test Episode","duration":2880,"podcast":{"metadata":{"title":"Test Podcast"}}}]}"""
             manyBooks && "/api/libraries/l1/items" in path && "sort=media.metadata.title" in path -> {
                 val page = path.substringAfter("&page=").substringBefore("&").toInt()
-                (page * 1000 until minOf(1040, (page + 1) * 1000)).joinToString(",", """{"results":[""", "]}") { i -> book(i + 100, "${'A' + i * 25 / 1040} Book ${i + 1}") }
+                (page * 1000 until minOf(1040, (page + 1) * 1000)).joinToString(",", """{"results":[""", "]}") { i -> book(i + 100, "${'A' + i * 25 / 1040} Book ${i + 1}").dropLast(1) + ""","addedAt":${1_700_000_000_000 + (i * 7919L % 1040) * 1000}}""" }
             }
             "/api/libraries/" in path && "/items" in path -> """{"results":[${books.mapIndexed { i, t -> book(i, t) }.joinToString(",")}]}"""
             path.startsWith("/api/items/b0?") -> """{"id":"b0","mediaType":"book","userMediaProgress":{"progress":0.44,"currentTime":24800},"media":{"duration":56000,"metadata":{"title":"Dracula","authorName":"Bram Stoker","narratorName":"Test Reader","description":"<p>A test description that runs on for a good while, so there is something to fold away until you ask for more of it.</p><p>It has a second paragraph too, with plenty of extra words to push it well past the five lines that are shown to begin with.</p><p>And a third, just to be certain that the Read more button really has a reason to be there on this page.</p>","subtitle":"A test subtitle","authors":[{"id":"au1","name":"Bram Stoker"}],"narrators":["Test Reader","Second Reader","Third Reader","Fourth Reader"],"series":[{"id":"se1","name":"Gothic Classics","sequence":"2"}],"genres":["Horror","Classics","Gothic"],"publisher":"Test Publisher","publishedDate":"2026-11-05","language":"English","asin":"B000TEST01"},"chapters":[${(0 until 24).joinToString(",") { "{\"title\":\"Chapter ${it + 1}\",\"start\":${it * 2300},\"end\":${(it + 1) * 2300}}" }}]}}"""
@@ -282,6 +297,34 @@ class ScreensTest {
     }
     @Test fun ratingsCanBeSwitchedOff() { signIn(); Session.prefs.bookRatings = false; show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("Carry on"); wait("BY"); assertTrue(asked.none { "/api/search/books" in it }) }
     @Test fun tappingAnAuthor() { signIn(); show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("BY"); ui.onNodeWithText("Bram Stoker").performScrollTo().performClick(); wait("Treasure Island"); assertTrue(asked.any { "filter=authors." in it }) }
+    @Test fun importAPlaylist() {
+        val old = PlaylistReader.fetch; val oldPicture = PlaylistReader.fetchPicture; PlaylistReader.fetchPicture = { byteArrayOf(1, 2, 3) to "image/jpeg" }
+        val rows = listOf("Test Song 1" to 181, "Test Song 2 (Live)" to 182, "Not Here At All" to 200).joinToString(",") { (t, d) -> """{"title":"$t","subtitle":"Test Artist","duration":${d * 1000},"entityType":"track"}""" }
+        PlaylistReader.fetch = { it to """<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"Road Trip","coverArt":{"sources":[{"url":"https://img.example/cover"}]},"trackList":[$rows]}}}}}}</script>""" }
+        try {
+            val nav = Nav().apply { tab(Tab.Library) }; signIn(); show(nav); wait("Import a playlist"); shot("import-button"); ui.onNodeWithText("Import a playlist").performClick()
+            wait("Choose a file"); shot("import"); ui.onNodeWithText("Playlist link").performTextInput("https://open.spotify.com/playlist/abc"); ui.onNodeWithText("Find my songs").performClick()
+            wait("1 found · 1 to check · 1 you don't have"); wait("Not Here At All"); shot("import-review"); assertEquals(listOf("s1"), Importer.songs.map { it.id })
+            ui.onNode(androidx.compose.ui.test.hasContentDescription("Use Test Song 2")).performScrollTo().performClick(); wait("Save as a playlist (2 songs)"); assertEquals("Road Trip", Importer.name)
+            ui.onNodeWithText("Save as a playlist (2 songs)").performScrollTo().performClick()
+            wait("Playlist saved"); assertTrue(asked.any { "/rest/createPlaylist" in it && "name=Road" in it && "songId=s1&songId=s2" in it }); assertTrue("/api/playlist/p9/image" in asked)
+            assertEquals(null, Importer.picks); assertEquals(null, Importer.working); assertEquals(listOf(Page.PlaylistPage("p9", "Road Trip")), nav.pages.toList()); assertEquals(Tab.Library, nav.tab)
+        } finally { PlaylistReader.fetch = old; PlaylistReader.fetchPicture = oldPicture; Importer.reset() }
+    }
+    @Test fun importWithoutThePictureAndIntoAPlaylist() {
+        val old = PlaylistReader.fetchPicture; PlaylistReader.fetchPicture = { null }
+        try {
+            signIn(); show(Nav().apply { go(Page.Import) }); wait("Choose a file")
+            fun list() = Importer.start("Reading…") { SongList("Mix", (1..3).map { Wanted("Test Song $it", "Test Artist", 180 + it) }, picture = "https://img.example/x") }
+            ui.runOnUiThread { list() }; wait("Save as a playlist (3 songs)"); shot("import-picture"); ui.onNodeWithText("Save as a playlist (3 songs)").performScrollTo().performClick()
+            wait("Playlist saved, but without the picture. That needs Navidrome 0.61 or newer."); assertTrue("/api/playlist/p9/image" !in asked)
+            // Songs already in the playlist aren't added twice.
+            ui.runOnUiThread { list(); Importer.let { } }; ui.waitUntil(30_000) { ui.onRoot().fetchSemanticsNode(); Importer.picks != null }
+            ui.runOnUiThread { Importer.addTo(Playlist("p1", "Test Playlist", 1, 100, null, ""), Nav()) }; wait("Added to Test Playlist")
+            asked.single { "/rest/updatePlaylist" in it }.let { assertTrue(it, "songIdToAdd=s1&songIdToAdd=s3" in it && "=s2" !in it) }
+        } finally { PlaylistReader.fetchPicture = old; Importer.reset() }
+    }
+    @Test fun importSaysWhatWentWrong() { signIn(); show(Nav().apply { go(Page.Import) }); wait("Choose a file"); ui.onNodeWithText("Playlist link").performTextInput("https://example.com/x"); ui.onNodeWithText("Find my songs").performClick(); wait("Links from example.com can't be read yet. Save the playlist as a CSV or M3U file and choose that instead."); Importer.reset() }
     @Test fun lettersInAllBooks() {
         signIn(); manyBooks = true; show(Nav().apply { switch(true); tab(Tab.Library) }); wait("A Book 1"); shot("all-books")
         fun letter(c: String) = ui.onNode(androidx.compose.ui.test.hasContentDescription("Jump to $c"))
@@ -289,6 +332,56 @@ class ScreensTest {
         // Past the first thousand.
         letter("Y").performTouchInput { down(center); up() }; ui.waitForIdle(); wait("Y Book 1000"); letter("Z").performTouchInput { down(center); up() }; ui.waitForIdle(); wait("Y Book 1040")
     }
+    @Config(qualifiers = "w360dp-h1100dp-xxhdpi") @Test fun genreCovers() { MixArt.init(androidx.test.core.app.ApplicationProvider.getApplicationContext()); signIn(); everyGenre = true; show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 3 }); wait("Gospel"); repeat(6) { Thread.sleep(150); ui.waitForIdle() }; shot("genres") }
+    @Config(qualifiers = "w360dp-h1400dp-xxhdpi") @Test fun homeMixCovers() { MixArt.init(androidx.test.core.app.ApplicationProvider.getApplicationContext()); signIn(); everyGenre = true; show(); wait("Rock mix"); repeat(6) { Thread.sleep(150); ui.waitForIdle() }; shot("home-mixes") }
+    @Config(qualifiers = "w360dp-h792dp-xxhdpi") @Test fun topFive() {
+        signIn(); plays = true; show(); wait("Loved Song 1"); wait("269 plays"); ui.onNodeWithText("269 plays").performScrollTo(); ui.onNodeWithText("Loved Song 3").performScrollTo(); shot("top-songs")
+        ui.onNodeWithText("53 plays").assertExists(); ui.onNodeWithText("1 play").assertExists()
+        ui.onNodeWithText("176 plays").performScrollTo(); shot("top-albums"); assertTrue(ui.onAllNodesWithText("0 plays").fetchSemanticsNodes().isEmpty())
+        assertTrue(asked.any { it.startsWith("/api/song?") && "_sort=playCount&_order=DESC" in it && "library_id" !in it })
+        ui.onNodeWithText("269 plays").performScrollTo().performClick(); wait("1.  Test Song 1")
+    }
+    @Test fun topFiveOfOneLibrary() {
+        signIn(); plays = true; show(); wait("Celtic"); ui.onNodeWithText("Celtic").performClick(); wait("Picked Song 1"); assertTrue(asked.any { it.startsWith("/api/song?") && it.endsWith("&library_id=1") }); Session.prefs.libraries = emptySet()
+    }
+    @Test fun topFiveJoinsAnOldLayout() {
+        val p = Session.prefs; val old = listOf(RowSpec("a", Source(Kind.Newest)), RowSpec("b", Source(Kind.Random), on = false))
+        p.musicRows = Layout.encode(old); p.layoutVersion = 2; Layout.load()
+        assertEquals(old + listOf(Kind.TopSongs, Kind.TopAlbums).map { RowSpec(it.name, Source(it)) }, Layout.music)
+        Layout.save(false, old); Layout.load(); assertEquals(old, Layout.music)
+    }
+    @Test fun ownMixCovers() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>(); val dir = java.io.File(app.filesDir, "covers").apply { mkdirs() }
+        listOf("rock", "punk", "rnb", "folk", "grunge").forEach { java.io.File(dir, "$it.jpg").writeText("x") }
+        try {
+            MixArt.init(app); fun own(g: String) = (MixArt.forGenre(g) as? java.io.File)?.name
+            assertEquals("rock.jpg", own("Hard Rock")); assertEquals("punk.jpg", own("Punk Rock")); assertEquals("rnb.jpg", own("R&B")); assertEquals("folk.jpg", own("Indie Folk"))
+            assertEquals("grunge.jpg", own("Grunge")); assertEquals("grunge.jpg", own("Grunge Rock")); assertEquals(R.drawable.mix_punk, MixArt.forGenre("Emo")); assertEquals(R.drawable.mix_soul, MixArt.forGenre("Motown")); assertEquals(R.drawable.mix_folk, MixArt.forGenre("Acoustic")); assertEquals(R.drawable.mix_jazz, MixArt.forGenre("Jazz"))
+        } finally { dir.deleteRecursively(); MixArt.init(app) }
+    }
+    /** The width of a OnePlus 12. */
+    @Config(qualifiers = "w360dp-h792dp-xxhdpi") @Test fun bookLibraryViews() {
+        signIn(); manyBooks = true; show(Nav().apply { switch(true); tab(Tab.Library) }); wait("A Book 1"); shot("books-start")
+        fun left(t: String) = ui.onNodeWithText(t).fetchSemanticsNode().boundsInRoot
+        assertEquals(left("A Book 1").top, left("A Book 3").top); assertTrue(left("A Book 4").top > left("A Book 3").top)
+        ui.onNodeWithText("3 across ▾").performClick(); wait("Covers across"); ui.onNodeWithText("5").performClick(); wait("5 across ▾"); shot("books-5")
+        assertEquals(left("A Book 1").top, left("A Book 5").top); assertTrue(left("A Book 6").top > left("A Book 5").top)
+        ui.onNodeWithText("Title, A to Z ▾").performClick(); wait("Latest added"); repeat(6) { Thread.sleep(150); ui.waitForIdle() }; ui.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/screens/books-order.png")
+        ui.onNodeWithText("Latest added").performClick(); wait("Latest added ▾"); wait("R Book 722"); assertEquals("Added", Session.prefs.bookOrder); shot("books-latest")
+        assertTrue(ui.onAllNodes(androidx.compose.ui.test.hasContentDescription("Jump to M")).fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithText("5 across ▾").performClick(); wait("Covers across"); ui.onNodeWithText("3").performClick(); wait("3 across ▾"); shot("books-3")
+        ui.onNodeWithText("Latest added ▾").performClick(); wait("Author, A to Z"); ui.onNodeWithText("Author, A to Z").performClick(); wait("Author, A to Z ▾")
+    }
+    @Config(qualifiers = "w360dp-h792dp-xxhdpi") @Test fun collapseSeries() {
+        signIn(); manyBooks = true; shelfSeries = true; show(Nav().apply { switch(true); tab(Tab.Library) }); wait("A Book 1")
+        ui.onNodeWithText("Collapse series").performClick(); wait("A Big Saga"); shot("books-collapsed"); assertTrue(Session.prefs.collapseSeries)
+        ui.onNodeWithContentDescription("12 books", useUnmergedTree = true).assertExists(); ui.onNodeWithContentDescription("3 books", useUnmergedTree = true).assertExists()
+        assertTrue(ui.onAllNodesWithText("A Book 1").fetchSemanticsNodes().isEmpty()); wait("A Book 13")
+        Layout.bookColumns = 5; ui.waitForIdle(); shot("books-collapsed-5")
+        ui.onNodeWithText("A Blue Trilogy").performClick(); wait("Volume 2"); shot("series-open")
+    }
+    @Config(qualifiers = "w360dp-h792dp-xxhdpi") @Test fun narrowPhoneGrids() { signIn(); show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 1 }); wait("Test Album 1"); fun top(t: String) = ui.onNodeWithText(t).fetchSemanticsNode().boundsInRoot.top
+        assertEquals(top("Test Album 1"), top("Test Album 2")); assertTrue(top("Test Album 3") > top("Test Album 2")); Layout.columns = 3; ui.waitForIdle(); assertEquals(top("Test Album 1"), top("Test Album 3")) }
     @Test fun authorsPage() {
         signIn(); show(Nav().apply { switch(true) }); wait("Bookmarks"); assertTrue(ui.onAllNodes(hasText("Podcasts")).fetchSemanticsNodes().isEmpty())
         ui.onNodeWithText("Authors").performScrollTo().performClick(); wait("Ann Zed0"); shot("authors")

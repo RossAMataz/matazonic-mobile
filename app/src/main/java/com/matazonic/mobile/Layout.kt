@@ -26,6 +26,8 @@ enum class Kind(val label: String, val needs: Need = Need.None, val row: Boolean
     GenreMix("Genre mix", Need.Genre, row = false),
     Shuffle("Shuffle everything", row = false),
     Downloads("Downloads"),
+    TopSongs("Top 5 songs", tile = false),
+    TopAlbums("Top 5 albums", tile = false),
 
     BookContinue("Carry on listening", tile = false, books = true),
     BookShortcuts("Shortcuts", tile = false, books = true),
@@ -77,6 +79,7 @@ object Layout {
     var tileCount by mutableStateOf(6)
     var cover by mutableStateOf("medium")
     var columns by mutableStateOf(2)
+    var bookColumns by mutableStateOf(3)
     var tabNames by mutableStateOf(true)
     var badges by mutableStateOf(true)
     var neonCovers by mutableStateOf(false)
@@ -84,7 +87,7 @@ object Layout {
     /** Width of the covers in the sideways rows. */
     val coverDp: Int get() = when (cover) { "small" -> 104; "large" -> 172; else -> 132 }
 
-    fun musicDefault() = listOf(Kind.Shortcuts, Kind.Mixes, Kind.Newest, Kind.Recent, Kind.Frequent, Kind.Random).map { RowSpec(it.name, Source(it)) } +
+    fun musicDefault() = listOf(Kind.Shortcuts, Kind.Mixes, Kind.Newest, Kind.Recent, Kind.Frequent, Kind.Random, Kind.TopSongs, Kind.TopAlbums).map { RowSpec(it.name, Source(it)) } +
         listOf(Kind.FavAlbums, Kind.Playlists).map { RowSpec(it.name, Source(it), on = false) }
 
     fun booksDefault() = listOf(Kind.BookContinue, Kind.BookShortcuts, Kind.BookStats, Kind.BookGoing, Kind.BookNewest, Kind.BookPopular).map { RowSpec(it.name, Source(it)) } +
@@ -98,16 +101,20 @@ object Layout {
 
     fun load() {
         val p = Session.prefs
-        music = decode(p.musicRows) ?: musicDefault()
+        music = decode(p.musicRows)?.let { mine ->
+            // A home screen arranged before these existed gets them once, at the bottom. Removing them afterwards sticks.
+            if (p.layoutVersion >= 3) mine
+            else (mine + listOf(Kind.TopSongs, Kind.TopAlbums).filter { k -> mine.none { it.source.kind == k } }.map { RowSpec(it.name, Source(it)) }).also { p.musicRows = encode(it) }
+        } ?: musicDefault()
         books = decode(p.bookRows)?.let { mine ->
             // A layout saved before this row existed gets it once, under the shortcuts. Removing it afterwards sticks.
             if (p.layoutVersion >= 1 || mine.any { it.source.kind == Kind.BookStats }) mine
             else mine.toMutableList().apply { add(indexOfFirst { it.source.kind == Kind.BookShortcuts } + 1, RowSpec(Kind.BookStats.name, Source(Kind.BookStats))) }.also { p.bookRows = encode(it) }
         }?.let { mine -> if (p.layoutVersion >= 2) mine else withPopular(mine).also { p.bookRows = encode(it) } } ?: booksDefault()
-        p.layoutVersion = 2
+        p.layoutVersion = 3
         tiles = runCatching { JSONArray(p.shortcuts).objects().mapNotNull(Source::of) }.getOrNull()?.takeIf { it.isNotEmpty() }
         recentTiles = p.shortcutsShow == "recent"
-        chips = p.libraryChips; tileCount = p.shortcutCount; cover = p.coverSize; columns = p.gridColumns; tabNames = p.tabNames
+        chips = p.libraryChips; tileCount = p.shortcutCount; cover = p.coverSize; columns = p.gridColumns; bookColumns = p.bookColumns; tabNames = p.tabNames
         badges = p.qualityBadges; neonCovers = p.neonCovers
     }
 
@@ -152,7 +159,7 @@ fun Nav.open(s: Source, title: String = s.title) {
         Kind.Favourites -> go(Page.Favourites)
         Kind.Newest -> go(Page.Albums(title, "newest"))
         Kind.Recent -> go(Page.Albums(title, "recent"))
-        Kind.Frequent -> go(Page.Albums(title, "frequent"))
+        Kind.Frequent, Kind.TopAlbums -> go(Page.Albums(title, "frequent"))
         Kind.Random -> go(Page.Albums(title, "random"))
         Kind.FavAlbums -> go(Page.Albums(title, "starred"))
         Kind.Playlists -> { libraryTab.intValue = 0; tab(Tab.Library) }

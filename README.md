@@ -23,10 +23,13 @@ These use made-up albums and accounts.
 ## Features
 
 - **Two home screens**: switch between Music and Audiobooks with one tap
+- **Your top 5**: your most played songs and albums, at the bottom of the music home screen
 - **Music**: library picker, genre mixes, recently added and played, playlists, favourites, search, artist and song mixes, queue, synced lyrics
+- **Import playlists**: paste or share a public playlist link from Spotify, YouTube Music, Deezer, Apple Music or TIDAL, or choose a CSV, TSV, M3U, XSPF or text file, and make the same playlist from your own songs, with its picture (Navidrome 0.61 or newer)
 - **Quality badges**: a gold sunset on 24-bit albums at 96 kHz and up, silver on other 24-bit ones, and a neon one in the player for 16-bit lossless
 - **Downloads**: keep songs, albums and playlists on the phone, sorted by album, in original quality or smaller, with an offline mode
 - **Audiobooks and podcasts**: downloads for offline listening, chapters, speed, 30-second skips, bookmarks, series, listening stats, a yearly review to share, and your place kept on the phone and in sync with the server
+- **Your audiobook library your way**: order by title, author, date added, release or length, with 2 to 5 covers across, and each series behind one cover if you like
 - **A to Z down the side** of All books, Series and Authors, to get to a name quickly
 - **Your own layout**: reorder, hide and rename home rows, show what you played last or choose your own shortcuts, and add rows for an artist, genre, decade, library, playlist, author or series
 - **Sound**: 10-band equaliser with presets, AutoEQ headphone correction, bass and treble, crossfeed, stereo width, balance, mono, limiter, night mode, ReplayGain, fades, skip silence, speed and pitch, hi-res output, and Android 14 bit-perfect USB (experimental)
@@ -53,7 +56,7 @@ Check it yourself with `apksigner verify --print-certs Matazonic-Mobile.apk`.
 
 ## Privacy
 
-For star ratings, your audiobook server looks books up on Audible; you can switch that off in Settings > Playback. The app itself talks only to the servers you enter, and to `api.github.com` and GitHub's downloads for updates. The popular books on the audiobook home screen come from Apple's public chart (`rss.marketingtools.apple.com`), with covers from Apple too; nothing about you or your library is sent, and you can remove that row in Settings. When you open the cast menu it also looks for TVs and speakers on your own Wi-Fi. Your Navidrome login is stored in the app's private storage and is not backed up. For Audiobookshelf only sign-in tokens are kept, never the password.
+For star ratings, your audiobook server looks books up on Audible; you can switch that off in Settings > Playback. The app itself talks only to the servers you enter, and to `api.github.com` and GitHub's downloads for updates. The popular books on the audiobook home screen come from Apple's public chart (`rss.marketingtools.apple.com`), with covers from Apple too; nothing about you or your library is sent, and you can remove that row in Settings. If you import a playlist from a link, the app opens that playlist's public page on the service it came from, without signing in; matching happens between your phone and your own server. When you open the cast menu it also looks for TVs and speakers on your own Wi-Fi. Your Navidrome login is stored in the app's private storage and is not backed up. For Audiobookshelf only sign-in tokens are kept, never the password.
 
 Plain `http` addresses are allowed for servers on your own network. Use `https` for anything reached over the internet.
 

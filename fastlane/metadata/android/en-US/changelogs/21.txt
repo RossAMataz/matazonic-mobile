@@ -1,0 +1,6 @@
+• Import playlists from Spotify, YouTube Music, Deezer, Apple Music and TIDAL links, or from a file, made from your own songs, with the picture
+• Share a playlist from another app straight to Matazonic
+• Audiobook library: order by title, author, date added, release or length, with 2 to 5 covers across
+• Collapse each series behind one cover, with how many books are in it
+• Fixed covers showing one per row on narrower phones
+• Top 5 songs and top 5 albums on the music home screen

@@ -27,8 +27,44 @@ object MixArt {
         listOf("pop", "k-pop", "kpop", "teen", "boy band", "girl group") to R.drawable.mix_pop,
     )
 
-    /** The picture for this genre; a record-style picture when nothing matches. */
-    fun forGenre(name: String): Int {
+    /** Your own covers, kept on the phone so app updates leave them alone: rock.jpg is used for rock, and so on. */
+    @Volatile private var own: Map<String, java.io.File> = emptyMap()
+
+    /** Copies in any covers built into a personal version of the app, then finds the ones on this phone. */
+    fun init(context: android.content.Context) {
+        val dir = java.io.File(context.filesDir, "covers")
+        try {
+            val names = context.assets.list("covers").orEmpty()
+            val mark = java.io.File(dir, "from")
+            if (names.isNotEmpty() && (!mark.exists() || mark.readText() != "${BuildConfig.VERSION_CODE}")) {
+                dir.mkdirs()
+                names.forEach { n -> context.assets.open("covers/$n").use { i -> java.io.File(dir, n).outputStream().use { i.copyTo(it) } } }
+                mark.writeText("${BuildConfig.VERSION_CODE}")
+            }
+        } catch (e: java.io.IOException) { /* The usual pictures are used instead. */ }
+        own = dir.listFiles().orEmpty().filter { it.extension == "jpg" }.associateBy { it.nameWithoutExtension }
+    }
+
+    private val ownNames = mapOf(
+        R.drawable.mix_nownum to "hits", R.drawable.mix_christmas to "christmas", R.drawable.mix_metal to "metal", R.drawable.mix_punk to "punk", R.drawable.mix_hiphop to "hiphop", R.drawable.mix_electronic to "electronic",
+        R.drawable.mix_soul to "rnb", R.drawable.mix_blues to "blues", R.drawable.mix_country to "country", R.drawable.mix_folk to "folk", R.drawable.mix_rock to "rock", R.drawable.mix_pop to "pop",
+    )
+
+    /** Your own covers have words on them, so these only go where the words are right: no "Punk Rock" on grunge. */
+    private val onlyFor = mapOf("punk" to listOf("punk"), "folk" to listOf("folk"), "rnb" to listOf("r&b", "rnb", "r and b"))
+
+    /** Your own cover for this genre if you have one, or the app's picture. */
+    fun forGenre(name: String): Any {
+        val usual = bundled(name)
+        // One made for exactly this kind of music comes first: gospel.jpg for gospel, grunge.jpg for grunge.
+        own.keys.filter { it !in ownNames.values && name.lowercase().contains(it) }.maxByOrNull { it.length }?.let { return own.getValue(it) }
+        val key = ownNames[usual] ?: return usual
+        val fits = onlyFor[key]?.any { name.lowercase().contains(it) } ?: true
+        return own[key]?.takeIf { fits } ?: usual
+    }
+
+    /** The app's picture for this genre; a record-style picture when nothing matches. */
+    fun bundled(name: String): Int {
         val n = " " + name.lowercase().replace('_', ' ') + " "
         return rules.firstOrNull { (keys, _) -> keys.any { n.contains(it) } }?.second ?: R.drawable.mix_generic
     }

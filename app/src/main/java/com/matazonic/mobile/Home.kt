@@ -128,6 +128,19 @@ private fun MusicRow(r: RowSpec, nav: Nav, music: Music, libs: List<Library>, se
             RowHead(r.title) { nav.open(s) }
             LazyRow(contentPadding = pad, horizontalArrangement = gap) { items(a, key = { it.key }) { x -> CoverCard(music.api.coverUrl(x.songs[0].coverArt), x.name, x.artist, w, badge = albumTier(x.songs).onCovers()) { nav.go(Page.DownloadedAlbum(x.key, x.name)) } } }
         }
+        Kind.TopSongs -> {
+            val top = load("row:${s.kind}::$sel") { music.topSongs(5) }.value.orEmpty()
+            if (top.isEmpty()) return
+            val songs = remember(top) { top.map { it.song } }
+            RowHead(r.title)
+            top.forEachIndexed { i, x -> RankRow(i + 1, music.api.coverUrl(x.song.coverArt, 200), x.song.title, x.song.artist, x.playCount, onLong = { menuFor = x.song }) { Player.tap(songs, i) } }
+        }
+        Kind.TopAlbums -> {
+            val top = load("row:${s.kind}::$sel") { music.topAlbums(5) }.value.orEmpty()
+            if (top.isEmpty()) return
+            RowHead(r.title) { nav.open(s, "Most played") }
+            top.forEachIndexed { i, x -> RankRow(i + 1, music.api.coverUrl(x.coverArt, 200), x.name, x.artist, x.playCount) { nav.go(Page.AlbumPage(x.id, x.name)) } }
+        }
         else -> {
             val a = load("row:${s.kind}:${s.arg}:$sel") { albumsFor(s, music) }.value.orEmpty()
             if (a.isEmpty()) return
@@ -135,6 +148,19 @@ private fun MusicRow(r: RowSpec, nav: Nav, music: Music, libs: List<Library>, se
             LazyRow(contentPadding = pad, horizontalArrangement = gap) { items(a, key = { it.id }) { AlbumCard(it, nav, w) } }
         }
     }
+}
+
+/** One line of a top 5: its place, cover, name and how often it's been played. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RankRow(place: Int, art: Any?, title: String, sub: String, plays: Int, onLong: (() -> Unit)? = null, onClick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().combinedClickable(onLongClick = onLong, onClick = onClick).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Txt("$place", 20.sp, 800, if (place == 1) Hl else Muted, Modifier.width(28.dp))
+    Cover(art, 50.dp, 12.dp); Spacer(Modifier.width(12.dp))
+    Column(Modifier.weight(1f)) { Txt(title, 15.sp, 700); Txt(sub, 13.sp, color = Muted, modifier = Modifier.padding(top = 2.dp)) }
+    Txt(if (plays == 1) "1 play" else "$plays plays", 13.sp, color = Muted, modifier = Modifier.padding(start = 10.dp))
 }
 
 /** A row's name; tapping it shows everything in it. */

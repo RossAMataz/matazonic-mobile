@@ -26,9 +26,53 @@ class LogicTest {
         assertEquals(listOf("2 Fast", "12 Miles Below", "Book 1", "Book 2", "Book 10: The End", "Book 11"), byLetter(listOf("Book 11", "Book 10: The End", "12 Miles Below", "Book 2", "Book 1", "2 Fast")) { it })
         assertEquals(0, placeOf('#', names)); assertEquals(2, placeOf('D', names)); assertEquals(2, placeOf('B', names)); assertEquals(5, placeOf('Z', names))
     }
+    @Test fun usualMixCovers() {
+        assertEquals(R.drawable.mix_rock, MixArt.forGenre("Classic Rock")); assertEquals(R.drawable.mix_punk, MixArt.forGenre("Grunge")); assertEquals(R.drawable.mix_soul, MixArt.forGenre("R&B")); assertEquals(R.drawable.mix_generic, MixArt.forGenre("Polka"))
+    }
+    @Test fun collapsedSeries() {
+        fun b(t: String, added: Long, year: Int = 0) = Book(t, t, "Ann", false, left = 10.0, added = added, year = year)
+        val all = listOf(b("M1", 1, 2001), b("M2", 9, 2005), b("M3", 2), b("Solo", 5), b("Other", 4))
+        fun s(id: String, vararg ids: String) = Series(id, "Series $id", ids.map { b(it, 0) })
+        // C is all in A already; B shares M3 but has Other as well; D has one book here and one that is gone.
+        val from = listOf(s("C", "M1", "M2"), s("B", "M3", "Other"), s("A", "M1", "M2", "M3"), s("D", "Solo", "Gone"))
+        val t = collapse(all, from, BookOrder.Added); assertEquals(listOf("series:A", "series:B", "Solo"), t.map { it.key }); assertEquals(3, t[0].series!!.books.size)
+        assertEquals(9L, t[0].book.added); assertEquals(1L, collapse(all, from, BookOrder.AddedOld)[0].book.added); assertEquals(2005, t[0].book.year); assertEquals(30.0, t[0].book.left, 0.0)
+        assertEquals(all.map { it.id }, collapse(all, emptyList(), BookOrder.Title).map { it.key })
+    }
+    @Test fun bookOrders() {
+        fun b(t: String, a: String, added: Long, year: Int, long: Double) = Book(t, t, a, false, left = long, added = added, year = year)
+        val all = listOf(b("Zed", "Ann Young", 3, 0, 9.0), b("'Salem's Lot", "Stephen King", 1, 1975, 0.0), b("Alpha", "Zoe Adams, Bob Best", 2, 2020, 5.0))
+        fun o(x: BookOrder, s: Boolean = false) = x.sort(all, s).map { it.title }
+        assertEquals(listOf("Alpha", "'Salem's Lot", "Zed"), o(BookOrder.Title)); assertEquals('S', letterOf("'Salem's Lot")); assertEquals(listOf("Zed", "'Salem's Lot", "Alpha"), o(BookOrder.Author)); assertEquals(listOf("Alpha", "'Salem's Lot", "Zed"), o(BookOrder.Author, true))
+        assertEquals(listOf("Zed", "Alpha", "'Salem's Lot"), o(BookOrder.Added)); assertEquals(listOf("Alpha", "'Salem's Lot", "Zed"), o(BookOrder.Published)); assertEquals(listOf("'Salem's Lot", "Alpha", "Zed"), o(BookOrder.PublishedOld))
+        assertEquals(listOf("Zed", "Alpha", "'Salem's Lot"), o(BookOrder.Longest)); assertEquals(listOf("Alpha", "Zed", "'Salem's Lot"), o(BookOrder.Shortest)); assertEquals(all.toSet(), BookOrder.Random.sort(all, false, 7).toSet())
+    }
     @Test fun surnames() {
         for ((a, b) in listOf("James Patterson" to "Patterson James", "Ursula K. Le Guin" to "Le Guin Ursula K.", "Martin Luther King Jr." to "King Martin Luther", "Homer" to "Homer", "J.R.R. Tolkien" to "Tolkien J.R.R.", "" to ""))
             assertEquals(b, surnameFirst(a))
+    }
+    @Test fun playlistLinks() {
+        fun w(s: String) = PlaylistReader.which(s)?.let { "${it.first} ${it.second}" }
+        assertEquals("Spotify playlist/37i9", w("https://open.spotify.com/playlist/37i9?si=abc")); assertEquals("Spotify playlist/37i9", w("https://open.spotify.com/intl-de/playlist/37i9"))
+        assertEquals("YouTube PLabc", w("https://music.youtube.com/playlist?list=PLabc&si=x")); assertEquals("YouTube PLabc", w("https://youtu.be/xyz?list=PLabc")); assertEquals("Deezer 908", w("https://www.deezer.com/en/playlist/908?utm=1"))
+        assertEquals("Tidal 36ea", w("https://tidal.com/browse/playlist/36ea")); assertEquals(null, w("https://open.spotify.com/track/1")); assertEquals(null, w("https://notspotify.com/playlist/1")); assertEquals(null, w("https://youtu.be/xyz"))
+        assertEquals("https://open.spotify.com/playlist/37i9", PlaylistReader.linkIn("Here's my mix: https://open.spotify.com/playlist/37i9. Enjoy"))
+    }
+    @Test fun songVersions() {
+        fun s(t: String, a: String, d: Int = 200) = Song("1", t, a, "", null, d, 1)
+        fun sure(t: String, a: String, mine: Song, d: Int = 200) = SongMatch.check(Wanted(t, a, d), mine)
+        assertEquals(Sure.Yes, sure("Hey Jude - Remastered 2015", "The Beatles", s("Hey Jude", "Beatles"))); assertEquals(Sure.Yes, sure("Don\u2019t Stop Me Now (Remastered)", "Queen", s("Don't Stop Me Now", "Queen")))
+        assertEquals(Sure.Yes, sure("Under Pressure", "Queen, David Bowie", s("Under Pressure", "Queen & David Bowie"))); assertEquals(Sure.Yes, sure("Déjà Vu (feat. JAY-Z)", "Beyoncé", s("Deja Vu", "Beyonce feat. Jay-Z")))
+        assertEquals(Sure.Yes, sure("Live Forever", "Oasis", s("Live Forever", "Oasis"))); assertEquals(Sure.Maybe, sure("Wonderwall", "Oasis", s("Wonderwall (Live)", "Oasis"))); assertEquals(Sure.Maybe, sure("Wonderwall", "Oasis", s("Wonderwall", "Oasis", 320)))
+        assertEquals(Sure.No, sure("Hallelujah", "Jeff Buckley", s("Hallelujah", "Alexandra Burke", 217))); assertEquals(Sure.No, sure("Yellow", "Coldplay", s("Clocks", "Coldplay")))
+        assertEquals(Wanted("Zombie (Official Video)", "The Cranberries", 300), SongMatch.swapped(Wanted("The Cranberries - Zombie (Official Video)", "TheCranberries", 300)))
+    }
+    @Test fun playlistFiles() {
+        val csv = PlaylistReader.file("My Mix.csv", "\uFEFFTrack Name,Artist Name(s),Album Name,Track Duration (ms)\r\n\"Hello, Goodbye\",The Beatles,\"He said \"\"hi\"\"\",210000\r\nYellow,Coldplay,Parachutes,266000\r\n")
+        assertEquals("My Mix", csv.name); assertEquals(listOf(Wanted("Hello, Goodbye", "The Beatles", 210, "He said \"hi\""), Wanted("Yellow", "Coldplay", 266, "Parachutes")), csv.songs)
+        assertEquals(listOf(Wanted("Yellow", "Coldplay", 266), Wanted("Clocks", "Coldplay")), PlaylistReader.file("a.m3u", "#EXTM3U\n#EXTINF:266,Coldplay - Yellow\n/x/1.flac\n/x/02 Coldplay - Clocks.flac\n").songs)
+        assertEquals(listOf(Wanted("Yellow", "Coldplay"), Wanted("Clocks", "Coldplay")), PlaylistReader.file("a.txt", "1. Coldplay - Yellow\nColdplay \u2013 Clocks\n\n").songs)
+        assertEquals(209, PlaylistReader.seconds("3:29")); assertEquals(3723, PlaylistReader.seconds("1:02:03")); assertEquals(0, PlaylistReader.seconds("1.2M plays"))
     }
     @Test fun chapters() {
         val c = listOf(Chapter("One", 0.0, 60.0), Chapter("Two", 60.0, 200.0))
