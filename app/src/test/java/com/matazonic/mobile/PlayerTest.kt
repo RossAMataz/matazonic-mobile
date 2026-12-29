@@ -240,9 +240,10 @@ class PlayerTest {
         Books.stopAfterThis(); settle { c.mediaItemCount == 1 }; assertEquals(1, c.mediaItemCount); assertNull(Books.next); assertFalse(Books.findNext())
         // Letting it run over the end: straight on to book 3, then 4, never back to 2, and then it stops.
         Books.setSeries("se1", true); Books.findNext(); settle { Books.next != null }
+        // On a slow computer a whole book can fly by between two looks, so what matters is what got finished, not what was seen.
         val heard = linkedSetOf<String>(); c.seekTo(297_000); Player.toggle()
-        repeat(4) { settle { heard += Player.title; Books.now?.id == "b4" && c.playbackState == 4 } }
-        assertEquals(listOf("Book 1", "Book 3", "Book 4"), heard.toList()); assertEquals("b4", Books.now?.id); assertEquals(1, c.mediaItemCount)
+        repeat(10) { settle { heard += Player.title; Books.now?.id == "b4" && c.playbackState == 4 } }
+        assertFalse("$heard", "Book 2" in heard); assertTrue("$heard", "Book 4" in heard); assertEquals("b4", Books.now?.id); assertEquals(1, c.mediaItemCount)
         for (id in listOf("b1", "b3")) { settle { patched.any { it.first == id && it.second.optBoolean("isFinished") } }; assertTrue("$id is marked as finished", patched.any { it.first == id && it.second.optBoolean("isFinished") }) }
         assertEquals("b4", JSONObject(Session.prefs.savedBook).getString("id"))
         // Jumping to the very end before anything was queued still carries on.

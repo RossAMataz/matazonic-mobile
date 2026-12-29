@@ -575,11 +575,17 @@ class ScreensTest {
         Player.current = Song("s1", "Test Song 1", "Test Artist", "Test Album 1", "al-1", 348, 1, suffix = "flac", bitRate = 900)
     }
 
+    /** Waits while letting the screen and its background jobs carry on, and says what was going on if it never happens. */
+    private fun until(what: String, ok: () -> Boolean) {
+        repeat(300) { ui.waitForIdle(); if (ok()) return; Thread.sleep(100) }
+        ui.onRoot().captureRoboImage("build/screens/failed.png")
+        throw AssertionError("Never happened: $what. Message: ${Player.toast}. Sent: $sent. Asked: ${asked.takeLast(8)}. Problems: ${org.robolectric.shadows.ShadowLog.getLogsForTag("Matazonic").map { it.msg + " " + it.throwable }}")
+    }
     @Test fun smartPlaylistNew() {
         signIn(); smartLists = true; show(Nav().apply { tab(Tab.Library) }); wait("Smart · fills itself"); shot("smart-library")
         ui.onNodeWithText("Smart").performClick(); wait("Start from an idea"); shot("smart-new")
         ui.onNodeWithText("Forgotten favourites").performClick(); wait("Favourites · Not played for 6 months"); ui.onNodeWithText("Added in the last").performScrollTo(); shot("smart-new2")
-        ui.onNodeWithText("Create").performClick(); ui.waitUntil(20_000) { sent.any { it.startsWith("POST /api/playlist ") } && asked.any { "/rest/getPlaylist?" in it && "id=new1" in it } }
+        ui.onNodeWithText("Create").performClick(); until("playlist made") { sent.any { it.startsWith("POST /api/playlist ") } && asked.any { "/rest/getPlaylist?" in it && "id=new1" in it } }
         // With anything after "application/json" the server would make an empty playlist instead.
         val s = sent.first { it.startsWith("POST /api/playlist ") }; assertTrue(s, s.startsWith("POST /api/playlist application/json {")); val o = org.json.JSONObject(s.substringAfter("json "))
         assertEquals("Forgotten favourites", o.getString("name")); assertEquals(SmartRules(loved = true, rested = 180), SmartRules.of(o.getJSONObject("rules")))
@@ -587,7 +593,7 @@ class ScreensTest {
     @Test fun smartPlaylistEdit() {
         signIn(); smartLists = true; show(Nav().apply { tab(Tab.Library); go(Page.PlaylistPage("p1", "Test Playlist")) }); wait("Test Song 2"); ui.waitUntil(10_000) { pageCache["smart"] != null }
         ui.onNode(androidx.compose.ui.test.hasContentDescription("Playlist options")).performClick(); wait("Edit the rules"); ui.onNodeWithText("Edit the rules").performClick(); wait("Rock or Metal · Favourites · Not played for 6 months"); shot("smart-edit")
-        ui.onNodeWithText("Save").performClick(); ui.waitUntil(20_000) { sent.any { it.startsWith("PUT /api/playlist/p1") } }
+        ui.onNodeWithText("Save").performClick(); until("rules saved") { sent.any { it.startsWith("PUT /api/playlist/p1") } }
         val o = org.json.JSONObject(sent.first { it.startsWith("PUT") }.substringAfter("json ")); assertEquals("keep me", o.getString("comment")); assertTrue(o.getBoolean("public"))
     }
     @Test fun smartDownloadsPage() { signIn(); show(Nav().apply { go(Page.KeepSettings) }); wait("Favourite songs"); shot("keep"); assertEquals(false, Keep.on) }
@@ -595,7 +601,7 @@ class ScreensTest {
         signIn(); yearOfMusic = true; val y = java.time.LocalDate.now().year; val nav = Nav().apply { musicReview = y }
         show(nav); wait("Next"); shot("music1"); var n = 1
         while (ui.onAllNodes(hasText("Next")).fetchSemanticsNodes().isNotEmpty()) { ui.onNodeWithText("Next").performClick(); ui.waitForIdle(); n++; shot("music$n") }
-        assertEquals(8, n); wait("Share"); wait("Play top 50"); ui.onNodeWithText("Save as list").performClick(); repeat(10) { ui.waitForIdle(); Thread.sleep(100) }; try { ui.waitUntil(10_000) { asked.any { "/rest/createPlaylist" in it && "songId=y0" in it } } } catch (e: Throwable) { ui.onRoot().captureRoboImage("build/screens/failed.png"); throw AssertionError("${Player.toast} ${asked.takeLast(3)}", e) }
+        assertEquals(8, n); wait("Share"); wait("Play top 50"); ui.onNodeWithText("Save as list").performClick(); until("list saved") { asked.any { "/rest/createPlaylist" in it && "songId=y0" in it } }
         // It's been written down, so January can't spoil it.
         assertEquals(120, Years.counts(y)!!["y0"]); Years.forget()
     }
