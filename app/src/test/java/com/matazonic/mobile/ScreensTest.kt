@@ -591,7 +591,7 @@ class ScreensTest {
         assertEquals("Forgotten favourites", o.getString("name")); assertEquals(SmartRules(loved = true, rested = 180), SmartRules.of(o.getJSONObject("rules")))
     }
     @Test fun smartPlaylistEdit() {
-        signIn(); smartLists = true; show(Nav().apply { tab(Tab.Library); go(Page.PlaylistPage("p1", "Test Playlist")) }); wait("Test Song 2"); ui.waitUntil(10_000) { pageCache["smart"] != null }
+        signIn(); smartLists = true; show(Nav().apply { tab(Tab.Library); go(Page.PlaylistPage("p1", "Test Playlist")) }); wait("Test Song 2"); until("rules known") { pageCache["smart"] != null }
         ui.onNode(androidx.compose.ui.test.hasContentDescription("Playlist options")).performClick(); wait("Edit the rules"); ui.onNodeWithText("Edit the rules").performClick(); wait("Rock or Metal · Favourites · Not played for 6 months"); shot("smart-edit")
         ui.onNodeWithText("Save").performClick(); until("rules saved") { sent.any { it.startsWith("PUT /api/playlist/p1") } }
         val o = org.json.JSONObject(sent.first { it.startsWith("PUT") }.substringAfter("json ")); assertEquals("keep me", o.getString("comment")); assertTrue(o.getBoolean("public"))
