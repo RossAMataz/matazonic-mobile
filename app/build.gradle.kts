@@ -24,8 +24,8 @@ android {
         applicationId = "com.matazonic.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.14.0"
+        versionCode = 28
+        versionName = "0.16.0"
     }
     flavorDimensions += "edition"
     productFlavors {

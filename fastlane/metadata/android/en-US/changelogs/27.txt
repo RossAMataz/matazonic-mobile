@@ -1,0 +1,5 @@
+• Series listen: the next audiobook in a series starts by itself when one ends
+• Home screen widget
+• Fuller artist pages, with biography, discography, popular songs and similar artists
+• Album radio, artist radio and a Forgotten music row
+• Waveform seek bar and gently moving artwork

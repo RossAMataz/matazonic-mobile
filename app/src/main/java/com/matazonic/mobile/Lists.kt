@@ -107,7 +107,7 @@ fun SongMenu(nav: Nav) {
 
 /** Big artwork, title and Play / Shuffle / Download buttons above a list of songs. */
 @Composable
-private fun SongPage(nav: Nav, title: String, sub: String, art: Any?, songs: List<Song>, number: Boolean, onSub: (() -> Unit)? = null) {
+internal fun SongPage(nav: Nav, title: String, sub: String, art: Any?, songs: List<Song>, number: Boolean, onSub: (() -> Unit)? = null, radio: (() -> Unit)? = null) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
         item {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -124,6 +124,7 @@ private fun SongPage(nav: Nav, title: String, sub: String, art: Any?, songs: Lis
                     IcoBtn(if (all) Ic.check else Ic.download, if (all) "Remove downloads" else "Download all", tint = if (all) Hl else Ink) {
                         if (all) { Downloads.remove(songs.map { it.id }); Player.toast = "Removed from this phone" } else Downloads.add(songs)
                     }
+                    if (radio != null) IcoBtn(Ic.podcast, "Album radio", onClick = radio)
                 }
             }
         }
@@ -143,7 +144,7 @@ fun AlbumScreen(id: String, title: String, nav: Nav) {
     LaunchedEffect(l.value) { l.value?.let { (a, songs) -> Qualities.learn(a, songs); Qualities.save() } }
     Column { TopBar(title, nav); Loaded(l) { (a, songs) ->
         val info = listOfNotNull(a.artist, a.year.takeIf { it > 0 }?.toString()).joinToString(" · ")
-        SongPage(nav, a.name, info, api.coverUrl(a.coverArt, 800), songs, true, if (a.artistId.isBlank()) null else ({ nav.go(Page.ArtistPage(a.artistId, a.artist)) }))
+        SongPage(nav, a.name, info, api.coverUrl(a.coverArt, 800), songs, true, if (a.artistId.isBlank()) null else ({ nav.go(Page.ArtistPage(a.artistId, a.artist)) }), radio = { Player.playFrom(message = "Starting ${a.name} radio…") { it.albumRadio(a, songs) } })
     } }
 }
 
@@ -151,7 +152,28 @@ fun AlbumScreen(id: String, title: String, nav: Nav) {
 fun PlaylistScreen(id: String, title: String, nav: Nav) {
     val api = Session.api ?: return
     val l = load("playlist:$id") { api.playlist(id) }
-    Column { TopBar(title, nav); Loaded(l) { (p, songs) -> SongPage(nav, p.name, "${songs.size} songs · ${span(songs.sumOf { it.duration }.toDouble())}", api.coverUrl(p.coverArt, 800), songs, false) } }
+    val smart = load("smart") { api.smartPlaylists() }.value?.containsKey(id) == true
+    var menu by remember { mutableStateOf(false) }
+    var delete by remember { mutableStateOf(false) }
+    var kept by remember { mutableStateOf(id in Session.prefs.keepLists) }
+    if (menu) Sheet({ menu = false }) {
+        Txt(title, 18.sp, 800, modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
+        SheetRow(Ic.download, if (kept) "Stop keeping it on this phone" else "Always keep on this phone") {
+            menu = false; Session.prefs.keepLists = if (kept) Session.prefs.keepLists - id else Session.prefs.keepLists + (id to title); kept = !kept; Keep.schedule(soon = true)
+            Player.toast = if (!kept) "It will be removed from this phone" else if (Session.prefs.downloadOnWifiOnly && Session.metered()) "It will download on Wi-Fi and stay up to date" else "Downloading, and it will stay up to date"
+        }
+        if (smart) { SheetRow(Ic.edit, "Edit the rules") { menu = false; nav.go(Page.SmartEdit(id, title)) }; SheetRow(Ic.close, "Delete this playlist") { menu = false; delete = true } }
+    }
+    if (delete) Confirm("Delete $title?", "It goes from the server and all your devices. The songs themselves stay.", "Delete", onNo = { delete = false }) { delete = false; Background.run("Playlist deleted") { api.deletePlaylist(id); Session.prefs.keepLists -= id; Smart.changed(id); nav.back() } }
+    Column { TopBar(title, nav) { IcoBtn(Ic.more, "Playlist options") { menu = true } }; Loaded(l) { (p, songs) -> SongPage(nav, p.name, "${songs.size} songs · ${span(songs.sumOf { it.duration }.toDouble())}", api.coverUrl(p.coverArt, 800), songs, false) } }
+}
+
+/** Songs you used to play a lot, and ones that have never had a turn. */
+@Composable
+fun ForgottenScreen(nav: Nav) {
+    val api = Session.api ?: return
+    val l = load("forgotten") { Music(api) { Session.prefs.libraries }.forgotten(60) }
+    Column { TopBar("Forgotten music", nav); Loaded(l, empty = "Nothing has been forgotten yet. Come back when you've played a bit more.") { all -> SongPage(nav, "Forgotten music", "Old favourites, and songs still waiting for a turn", R.drawable.mix_jazz, all.map { it.first }, false) } }
 }
 
 @Composable
@@ -159,27 +181,6 @@ fun FavouritesScreen(nav: Nav) {
     val api = Session.api ?: return
     val l = load("starred") { api.starredSongs() }
     Column { TopBar("Favourite songs", nav); Loaded(l, empty = "Tap the heart on a song and it shows up here.") { it.filter { s -> s.loved }.let { l -> SongPage(nav, "Favourite songs", count(l.size), R.drawable.mix_rock, l, false) } } }
-}
-
-@Composable
-fun ArtistScreen(id: String, title: String, nav: Nav) {
-    val api = Session.api ?: return
-    val l = load("artist:$id") { api.artist(id) }
-    val info = load("artistinfo:$id") { api.artistInfo(id) }
-    Column { TopBar(title, nav); Loaded(l) { (a, albums) ->
-        CoverGrid {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Cover(info.value?.imageUrl ?: api.coverUrl(a.coverArt, 800), 180.dp, 90.dp)
-                    Txt(a.name, 24.sp, 800, lines = 2, align = TextAlign.Center, modifier = Modifier.padding(top = 14.dp, bottom = 12.dp))
-                    BigButton("Artist mix", icon = Ic.play) { Player.playFrom(message = "Mixing ${a.name}…") { it.artistRadio(a) } }
-                    var more by remember { mutableStateOf(false) }
-                    info.value?.bio?.takeIf { it.isNotBlank() }?.let { Txt(it, 14.sp, color = Muted, lines = if (more) 60 else 3, modifier = Modifier.padding(top = 16.dp).clickable { more = !more }) }
-                }
-            }
-            items(albums.sortedByDescending { it.year }, key = { it.id }) { x -> GridCard(api.coverUrl(x.coverArt), x.name, if (x.year > 0) "${x.year}" else x.artist, badge = albumBadge(x)) { nav.go(Page.AlbumPage(x.id, x.name)) } }
-        }
-    } }
 }
 
 /** All albums of one kind, fetched a page at a time as you scroll. */
@@ -273,8 +274,10 @@ private fun MusicLibrary(nav: Nav) {
         listOf("Playlists", "Albums", "Artists", "Genres").forEachIndexed { i, t -> Pill(t, tab == i) { tab = i } }
     }
     when (tab) {
-        0 -> Column { BigButton("Import a playlist", Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).fillMaxWidth(), Ic.plus, primary = false) { nav.go(Page.Import) }; Loaded(load("playlists") { api.playlists() }, empty = "No playlists yet. Import one, or use a song's ⋮ menu to make one.") { all ->
-            LazyColumn(contentPadding = PaddingValues(vertical = 10.dp)) { items(all, key = { it.id }) { p -> ItemRow(api.coverUrl(p.coverArt), p.name, "${p.songCount} songs") { nav.go(Page.PlaylistPage(p.id, p.name)) } } }
+        0 -> Column { Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) { BigButton("Smart", Modifier.weight(1f), Ic.plus, primary = false) { nav.go(Page.SmartEdit(null, "")) }; BigButton("Import", Modifier.weight(1f), Ic.plus, primary = false) { nav.go(Page.Import) } }
+            val smart = load("smart") { api.smartPlaylists() }.value.orEmpty()
+            Loaded(load("playlists") { api.playlists() }, empty = "No playlists yet. Make a smart one, import one, or use a song's ⋮ menu to make one.") { all ->
+            LazyColumn(contentPadding = PaddingValues(vertical = 10.dp)) { items(all, key = { it.id }) { p -> ItemRow(api.coverUrl(p.coverArt), p.name, if (p.id in smart) "Smart · fills itself" else "${p.songCount} songs") { nav.go(Page.PlaylistPage(p.id, p.name)) } } }
         } }
         1 -> AlbumGrid("alphabeticalByName", null, nav)
         2 -> Loaded(load("artists") { api.artists() }, empty = "No artists yet") { all ->

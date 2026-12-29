@@ -57,6 +57,8 @@ class MatazonicApp : Application(), ImageLoaderFactory {
         Recents.load()
         Downloads.load()
         SavedBooks.load()
+        Keep.load()
+        Keep.schedule()
         Updater.schedule(this)
         Session.watchNetwork()
     }
@@ -105,6 +107,11 @@ sealed interface Page {
     data class SeriesList(val lib: BookLibrary) : Page
     data object Authors : Page
     data object Import : Page
+    data object Forgotten : Page
+    /** The rules of a playlist that fills itself, or a new one when there's no id. */
+    data class SmartEdit(val id: String?, val title: String) : Page
+    data object KeepSettings : Page
+    data class Discography(val id: String, val name: String) : Page
 }
 
 /** Where you are: one of the four tabs, with any pages opened on top. */
@@ -117,6 +124,7 @@ class Nav {
     var playerOpen by mutableStateOf(false)
     /** The year whose review is open, if any. */
     var review by mutableStateOf<Int?>(null)
+    var musicReview by mutableStateOf<Int?>(null)
     val libraryTab = mutableIntStateOf(0)
 
     fun go(p: Page) { if (pages.lastOrNull() != p) pages.add(p) }
@@ -124,7 +132,7 @@ class Nav {
     fun tab(t: Tab) { pages.clear(); tab = t }
     fun switch(b: Boolean) { books = b; Session.prefs.booksMode = b }
     fun leavePlayer() { playerOpen = false }
-    fun reset() { pages.clear(); tab = Tab.Home; playerOpen = false; review = null }
+    fun reset() { pages.clear(); tab = Tab.Home; playerOpen = false; review = null; musicReview = null }
 }
 
 class MainActivity : ComponentActivity() {
@@ -155,7 +163,7 @@ class MainActivity : ComponentActivity() {
         if (i?.action == Intent.ACTION_SEND) i.getStringExtra(Intent.EXTRA_TEXT)?.let { t -> Importer.reset(); Importer.link = PlaylistReader.linkIn(t) ?: t.take(500); nav.switch(false); nav.leavePlayer(); nav.go(Page.Import) }
     }
 
-    override fun onStart() { super.onStart(); visible = true; Session.tryHome() }
+    override fun onStart() { super.onStart(); visible = true; Session.tryHome(); if (Player.controller != null) Handoff.look() }
     override fun onStop() { visible = false; super.onStop() }
 }
 
@@ -185,6 +193,7 @@ private fun Shell(nav: Nav) {
     LaunchedEffect(Unit) {
         Player.connect()
         Downloads.findDiscs()
+        Years.keepUp()
         if (BuildConfig.UPDATES) {
             if (Build.VERSION.SDK_INT >= 33 && !Session.prefs.askedNotify) { Session.prefs.askedNotify = true; askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) }
             Updater.check(quiet = true)
@@ -223,6 +232,7 @@ private fun Shell(nav: Nav) {
         }
     }
     nav.review?.let { YearReviewScreen(it) { nav.review = null } }
+    nav.musicReview?.let { MusicYearScreen(it) { nav.musicReview = null } }
     AnimatedVisibility(nav.playerOpen && Player.hasMedia, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
         BackHandler { nav.playerOpen = false }
         PlayerScreen(nav)
@@ -259,4 +269,8 @@ private fun PageContent(p: Page, nav: Nav) = when (p) {
     is Page.SeriesList -> SeriesScreen(p.lib, nav)
     Page.Authors -> AuthorsScreen(nav)
     Page.Import -> ImportScreen(nav)
+    Page.Forgotten -> ForgottenScreen(nav)
+    Page.KeepSettings -> KeepScreen(nav)
+    is Page.SmartEdit -> SmartScreen(p.id, p.title, nav)
+    is Page.Discography -> DiscographyScreen(p.id, p.name, nav)
 }

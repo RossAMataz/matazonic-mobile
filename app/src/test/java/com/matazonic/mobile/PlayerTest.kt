@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Looper
 import androidx.media3.session.MediaSessionService
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -187,7 +188,66 @@ class PlayerTest {
 
         SavedBooks.remove("b1"); assertFalse(File(app.filesDir, "books/b1").exists())
         castsToATv(c, abs); castsToASpeaker(c)
+        seriesCarriesOn(c)
+        serverTime = 100.0; serverAt = 0; up = true; inTheCar(c, abs)
         Books.forget(); assertFalse(Books.restore())
+        abs.shutdown()
+    }
+
+    /** The end of one book runs on into the next in the series, unless you say not to. */
+    private fun seriesCarriesOn(c: androidx.media3.session.MediaController) {
+        val sound = wav(300); val patched = java.util.Collections.synchronizedList(mutableListOf<Pair<String, JSONObject>>()); val finished = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        fun md(i: Int) = """{"title":"Book $i","authorName":"Someone","series":[{"id":"se1","name":"Saga","sequence":"$i"}]}"""
+        val abs = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(r: RecordedRequest): MockResponse {
+                    val p = r.path!!; val id = Regex("/api/items/(b\\d)").find(p)?.groupValues?.get(1)
+                    if ("/file/" in p) { val from = r.getHeader("Range")?.substringAfter("bytes=")?.substringBefore("-")?.toIntOrNull() ?: 0
+                        return MockResponse().setResponseCode(if (from > 0) 206 else 200).setHeader("Content-Type", "audio/wav").apply { if (from > 0) setHeader("Content-Range", "bytes $from-${sound.size - 1}/${sound.size}") }.setBody(Buffer().write(sound, from, sound.size - from)) }
+                    return when {
+                        id != null && "/play" in p -> MockResponse().setBody("""{"id":"ses-$id","displayTitle":"Book ${id.drop(1)}","displayAuthor":"Someone","duration":300,"currentTime":0,"audioTracks":[{"startOffset":0,"contentUrl":"/api/items/$id/file/1"}],"chapters":[]}""")
+                        id != null -> MockResponse().setBody("""{"id":"$id","mediaType":"book","media":{"duration":300,"metadata":${md(id.drop(1).toInt())},"chapters":[{"title":"One","start":0,"end":300}],"tracks":[{"startOffset":0,"duration":300,"contentUrl":"/api/items/$id/file/1","metadata":{"ext":".wav","size":${sound.size}}}]}}""")
+                        p == "/api/libraries" -> MockResponse().setBody("""{"libraries":[{"id":"l1","name":"Books","mediaType":"book"}]}""")
+                        "filter=series." in p -> MockResponse().setBody("""{"results":[${(1..4).joinToString(",") { """{"id":"b$it","mediaType":"book","media":{"duration":300,"metadata":{"title":"Book $it","authorName":"Someone","series":{"id":"se1","name":"Saga","sequence":"$it"}}}}""" }}]}""")
+                        p == "/api/me" -> MockResponse().setBody("""{"mediaProgress":[${finished.joinToString(",") { """{"libraryItemId":"$it","isFinished":true}""" }}]}""")
+                        p.startsWith("/api/me/progress/") && r.method == "PATCH" -> { patched += p.substringAfterLast('/') to JSONObject(r.body.readUtf8()); MockResponse() }
+                        p.startsWith("/api/me/progress/") -> MockResponse().setResponseCode(404)
+                        "/api/session/" in p -> MockResponse().setBody("OK")
+                        else -> MockResponse().setBody("{}")
+                    }
+                }
+            }
+            start()
+        }
+        Books.forget(); Session.prefs.absServer = "http://127.0.0.1:${abs.port}"
+        finished += "b2"
+        /** Book 1, paused at a certain point, with series listen on. */
+        fun waiting(at: Long) {
+            Books.setSeries("se1", false); Player.stopAll(); settle { !Player.hasMedia }
+            Books.play("b1", "Book 1", at = 10.0); settle { Books.now?.id == "b1" && Player.title == "Book 1" && (Player.isPlaying || c.playbackState == 4) }
+            c.pause(); settle { !c.playWhenReady && !Player.isPlaying }; c.seekTo(at); settle { c.currentPosition == at }; Books.setSeries("se1", true)
+        }
+        // Switched off: the book ends and that's that. (The pretend phone can race through sound, so nothing here relies on its speed.)
+        Books.play("b1", "Book 1", at = 290.0); settle { c.playbackState == 4 && Player.title == "Book 1" }; assertNull(Books.next); assertEquals("b1", Books.now?.id)
+        // Switched on: book 2 is already finished, so book 3 is next.
+        waiting(100_000); Books.findNext(); settle { Books.next != null }
+        assertEquals("b3", Books.next?.book?.id); settle { c.mediaItemCount == 2 }; assertEquals("Book 1", Player.title)
+        // Skipping stays inside this book, even with the next one waiting.
+        c.seekToNext(); settle { c.currentPosition == 130_000L && Player.title == "Book 1" }
+        assertEquals(130_000L, c.currentPosition); assertEquals(0, c.currentMediaItemIndex); assertEquals("b1", Books.now?.id); assertEquals(2, c.mediaItemCount)
+        Player.next(); settle { c.currentPosition == 160_000L }; assertEquals("b1", Books.now?.id); assertEquals(160.0, Books.time()!!, 1.0)
+        // Changing your mind takes it away again, and it doesn't creep back.
+        Books.stopAfterThis(); settle { c.mediaItemCount == 1 }; assertEquals(1, c.mediaItemCount); assertNull(Books.next); assertFalse(Books.findNext())
+        // Letting it run over the end: straight on to book 3, then 4, never back to 2, and then it stops.
+        Books.setSeries("se1", true); Books.findNext(); settle { Books.next != null }
+        val heard = linkedSetOf<String>(); c.seekTo(297_000); Player.toggle()
+        repeat(4) { settle { heard += Player.title; Books.now?.id == "b4" && c.playbackState == 4 } }
+        assertEquals(listOf("Book 1", "Book 3", "Book 4"), heard.toList()); assertEquals("b4", Books.now?.id); assertEquals(1, c.mediaItemCount)
+        for (id in listOf("b1", "b3")) { settle { patched.any { it.first == id && it.second.optBoolean("isFinished") } }; assertTrue("$id is marked as finished", patched.any { it.first == id && it.second.optBoolean("isFinished") }) }
+        assertEquals("b4", JSONObject(Session.prefs.savedBook).getString("id"))
+        // Jumping to the very end before anything was queued still carries on.
+        waiting(299_500); Player.toggle(); settle { Books.now?.id == "b3" }; assertEquals("b3", Books.now?.id)
+        Books.setSeries("se1", false); Player.stopAll(); settle { !Player.hasMedia }
         abs.shutdown()
     }
 
@@ -301,5 +361,106 @@ class PlayerTest {
         settle { !Player.isPlaying }; assertEquals("Song 2", Player.title); assertFalse(Player.isPlaying)
         Cast.stop(); settle { Cast.active == null }; assertNull(Cast.active)
         server.shutdown(); Downloads.remove(listOf("s1", "s2"))
+    }
+
+    /** A pretend car: looks through the library, picks things and asks for them out loud, without the app ever being on screen. */
+    private fun inTheCar(c: androidx.media3.session.MediaController, abs: MockWebServer) {
+        val app = Session.app; val sound = wav(200); val asked = java.util.Collections.synchronizedList(mutableListOf<String>()); val queues = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var shared = ""; var favourites = 1..3; val picture = byteArrayOf(1, 2, 3, 4)
+        fun song(i: Int, artist: String = "Artist") = """{"id":"c$i","title":"Car Song $i","artist":"$artist","album":"Car Album","albumId":"9","coverArt":"al-9","duration":200,"track":$i,"suffix":"wav","bitRate":1411}"""
+        fun songs(r: Iterable<Int>) = r.joinToString(",", "[", "]") { song(it) }
+        val album = """"id":"9","name":"Car Album","artist":"Artist","coverArt":"al-9","songCount":4"""
+        val nd = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(r: RecordedRequest): MockResponse {
+                    val p = r.path!!; val m = p.substringAfter("/rest/").substringBefore("?"); asked += p
+                    fun ok(x: String = "") = MockResponse().setBody("""{"subsonic-response":{"status":"ok"$x}}""")
+                    return when (m) {
+                        "stream", "download" -> { val from = r.getHeader("Range")?.substringAfter("bytes=")?.substringBefore("-")?.toIntOrNull() ?: 0
+                            MockResponse().setResponseCode(if (from > 0) 206 else 200).setHeader("Content-Type", "audio/wav").apply { if (from > 0) setHeader("Content-Range", "bytes $from-${sound.size - 1}/${sound.size}") }.setBody(Buffer().write(sound, from, sound.size - from)) }
+                        "getCoverArt" -> MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(picture))
+                        "getAlbum" -> ok(""","album":{$album,"song":${songs(1..4)}}""")
+                        "getAlbumList2" -> ok(""","albumList2":{"album":[{$album}]}""")
+                        "getStarred2" -> ok(""","starred2":{"song":${songs(favourites)}}""")
+                        "getGenres" -> ok(""","genres":{"genre":[{"value":"Rock","albumCount":9}]}""")
+                        "getPlaylists" -> ok(""","playlists":{"playlist":[{"id":"p1","name":"Road Trip","songCount":2}]}""")
+                        "getPlaylist" -> ok(""","playlist":{"id":"p1","name":"Road Trip","entry":${songs(3..4)}}""")
+                        "getArtists" -> ok(""","artists":{"index":[{"name":"A","artist":[{"id":"a1","name":"The Artist","albumCount":1},{"id":"a2","name":"Émile","albumCount":2},{"id":"a3","name":"50 Cent","albumCount":2}]}]}""")
+                        "getArtist" -> ok(""","artist":{"id":"a1","name":"The Artist","album":[{$album}]}""")
+                        "search3" -> ok(""","searchResult3":{"artist":[{"id":"a1","name":"The Artist"}],"album":[{$album}],"song":[${song(7, "Somebody Else")},${song(2)}]}""")
+                        "getSimilarSongs" -> ok(""","similarSongs":{"song":${songs(5..10)}}""")
+                        "savePlayQueue" -> { queues += r.body.readUtf8(); ok() }
+                        "getPlayQueue" -> ok(if (shared.isBlank()) "" else ""","playQueue":$shared""")
+                        else -> ok()
+                    }
+                }
+            }
+            start()
+        }
+        Player.stopAll(); settle { !Player.hasMedia }
+        Session.prefs.apply { server = "http://127.0.0.1:${nd.port}"; absServer = "http://127.0.0.1:${abs.port}"; streamCacheMb = 0; autoplay = false }; Session.refresh()
+        val made = androidx.media3.session.MediaBrowser.Builder(app, androidx.media3.session.SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync(); settle { made.isDone }
+        val car = made.get()
+        fun look(id: String): List<androidx.media3.common.MediaItem> { val f = car.getChildren(id, 0, 100, null); settle { f.isDone }; return f.get().value ?: throw AssertionError("$id: ${f.get().resultCode}") }
+        fun titles(id: String) = look(id).map { it.mediaMetadata.title.toString() }
+        fun play(i: androidx.media3.common.MediaItem) { car.setMediaItem(i); car.prepare(); car.play() }
+
+        val root = car.getLibraryRoot(null); settle { root.isDone }; assertEquals("root", root.get().value!!.mediaId)
+        assertEquals(listOf("Home", "Library", "Playlists", "Audiobooks"), titles("root"))
+        val home = look("home"); assertEquals("Shuffle everything", home[0].mediaMetadata.title); assertTrue(home.map { it.mediaMetadata.title }.containsAll(listOf("Rock mix", "Car Album"))); assertTrue(home.all { it.mediaMetadata.isPlayable == true })
+        assertEquals(listOf("A", "E", "#"), titles("artists")); assertEquals(listOf("The Artist"), titles("letter:A")); assertEquals(listOf("Artist radio", "Car Album"), titles("artist:a1"))
+        assertEquals(listOf("Road Trip"), titles("lists")); assertEquals(listOf("Shuffle", "Car Song 3", "Car Song 4"), titles("pl:p1"))
+        // Nothing the car is given says where the server is or how to sign in to it.
+        val every = listOf("root", "home", "library", "al:9", "pl:p1", "lists", "books").flatMap(::look); assertTrue(every.none { i -> listOf("127.0.0.1", "t=", "u=").any { it in "${i.mediaMetadata.artworkUri} ${i.requestMetadata.mediaUri} ${i.mediaId}" } })
+
+        // Tapping a song plays the album from there, and the app knows all about it.
+        play(look("al:9").first { it.mediaMetadata.title == "Car Song 2" }); settle { Player.title == "Car Song 2" && Player.isPlaying }; c.pause(); settle { !Player.isPlaying }
+        assertEquals("Car Song 2", Player.title); assertEquals(4, c.mediaItemCount); assertEquals(1, c.currentMediaItemIndex); assertEquals("c2", Player.current?.id)
+        settle { queues.any { "current=c2" in it } }; assertTrue(queues.last(), "id=c1&id=c2&id=c3&id=c4&current=c2" in queues.last()); assertTrue(Session.prefs.savedQueue.contains("Car Song 2"))
+        // The heart in the car.
+        settle { car.customLayout.size == 2 }; assertEquals(listOf("Add to favourites", "Shuffle"), car.customLayout.map { it.displayName.toString() })
+        car.sendCustomCommand(car.customLayout[0].sessionCommand!!, android.os.Bundle.EMPTY); settle { asked.any { "/rest/star?" in it && "id=c2" in it } && car.customLayout[0].displayName == "Remove from favourites" }
+        assertEquals("Remove from favourites", car.customLayout[0].displayName)
+
+        // Asking out loud.
+        fun say(q: String) = play(androidx.media3.common.MediaItem.Builder().setRequestMetadata(androidx.media3.common.MediaItem.RequestMetadata.Builder().setSearchQuery(q).build()).build())
+        say("car song 2 by artist"); settle { c.mediaItemCount == 7 }; assertEquals("Car Song 2", Player.title); settle { Player.isPlaying }
+        say("road trip"); settle { c.mediaItemCount == 2 }; assertEquals("Car Song 3", c.getMediaItemAt(0).mediaMetadata.title.toString())
+        say("the artist"); settle { c.mediaItemCount == 4 }; assertEquals(4, c.mediaItemCount)
+        val f = car.search("car", null); settle { f.isDone }; val r = car.getSearchResult("car", 0, 50, null); settle { r.isDone }
+        assertTrue(r.get().value!!.map { it.mediaMetadata.title.toString() }.containsAll(listOf("The Artist", "Car Album", "Car Song 7")))
+
+        // A book from the car, at the right place, with your place kept.
+        play(androidx.media3.common.MediaItem.Builder().setMediaId("b:b1").build()); settle { Player.isBook && Player.isPlaying }
+        assertEquals("Test Book", Player.title); assertEquals("b1", Books.now?.id); assertTrue("${Books.time()}", Books.time()!! >= 99); assertTrue(Session.prefs.lastWasBook); settle { car.customLayout.isEmpty() }; assertTrue(car.customLayout.isEmpty())
+        c.pause(); settle { !Player.isPlaying }
+
+        // Cover pictures come through the app.
+        val art = Robolectric.setupContentProvider(ArtProvider::class.java, "com.matazonic.mobile.art")
+        assertTrue(java.io.FileInputStream(art.openFile(look("lists").let { look("al:9")[1].mediaMetadata.artworkUri!! }, "r").fileDescriptor).readBytes().contentEquals(picture))
+        for (bad in listOf("content://x/music/..%2F..%2Fdownloads.json", "content://x/other/1", "content://x/music", "content://x/music/a%20b")) assertTrue(bad, runCatching { art.openFile(android.net.Uri.parse(bad), "r") }.isFailure)
+
+        // Something left off on the TV is offered here, and starts from the same place.
+        Player.stopAll(); settle { !Player.hasMedia }
+        shared = """{"current":"c3","position":65000,"changedBy":"Matazonic","changed":"${java.time.Instant.now()}","entry":${songs(1..4)}}"""
+        Handoff.look(); settle { Handoff.found != null }; assertEquals("Car Song 3", Handoff.found!!.let { it.songs[it.index].title }); assertEquals("your TV", Handoff.place(Handoff.found!!))
+        Handoff.take(); settle { Player.title == "Car Song 3" && Player.position >= 65_000 }; assertEquals("Car Song 3", Player.title); assertTrue(Player.position >= 65_000); assertNull(Handoff.found)
+        c.pause(); settle { !Player.isPlaying }
+
+        // Smart downloads: favourites arrive, and ones that stop being favourites go. One you saved yourself stays.
+        // Nothing really downloads here: the list of what's wanted is what matters.
+        runCatching { androidx.work.WorkManager.initialize(app, androidx.work.Configuration.Builder().setExecutor { }.setTaskExecutor { }.build()) }
+        fun sync() { var done = false; kotlinx.coroutines.MainScope().launch { Keep.sync(); done = true }; settle { done } }
+        File(app.filesDir, "music").mkdirs(); Downloads.finished(Song("c1", "Car Song 1", "Artist", "Car Album", null, 200, 1, suffix = "wav")); File(app.filesDir, "music/c1.wav").writeBytes(picture)
+        Session.prefs.keepFavourites = true; sync(); assertNull("${org.robolectric.shadows.ShadowLog.getLogsForTag("Matazonic").lastOrNull()?.throwable?.stackTraceToString()?.take(1500)}", Keep.problem); assertEquals(setOf("c2", "c3"), Keep.songs); assertEquals(setOf("c2", "c3"), Downloads.waiting.map { it.id }.toSet())
+        // One that's playing isn't pulled out from under you.
+        favourites = 1..2; sync(); assertEquals(setOf("c2", "c3"), Keep.songs); Player.stopAll(); settle { Player.current == null }
+        sync(); assertEquals(setOf("c2"), Keep.songs); assertEquals(listOf("c2"), Downloads.waiting.map { it.id }); assertTrue(Downloads.has("c1"))
+        // Taking one off by hand means it isn't fetched again; asking for it by hand makes it yours.
+        Downloads.remove(listOf("c2")); sync(); assertTrue(Keep.songs.isEmpty()); assertTrue(Downloads.waiting.isEmpty())
+        Downloads.add(listOf(Song("c2", "Car Song 2", "Artist", "Car Album", null, 200, 1, suffix = "wav"))); Session.prefs.keepFavourites = false; sync(); assertEquals(listOf("c2"), Downloads.waiting.map { it.id })
+        // The server going away never costs you anything.
+        Session.prefs.keepFavourites = true; favourites = 1..4; sync(); assertEquals(setOf("c3", "c4"), Keep.songs); nd.shutdown(); sync(); assertEquals(setOf("c3", "c4"), Keep.songs); assertTrue(Keep.problem != null)
+        Keep.forget(); Downloads.clear(); car.release(); Player.stopAll(); settle { !Player.hasMedia }
     }
 }

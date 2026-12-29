@@ -77,7 +77,8 @@ object Downloads {
     fun file(id: String): File? = done[id]?.let(::fileFor)?.takeIf { it.exists() }
     fun size(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
 
-    fun add(list: List<Song>, quiet: Boolean = false) {
+    fun add(list: List<Song>, quiet: Boolean = false, byHand: Boolean = true) {
+        if (byHand) Keep.mine(list.map { it.id })
         val new = list.filter { s -> s.id !in done && waiting.none { it.id == s.id } }
         if (new.isEmpty()) { if (!quiet) Player.toast = "Already on this phone"; return }
         // A smaller download is an MP3, whatever the original was.
@@ -89,7 +90,8 @@ object Downloads {
         Player.toast = if (Session.prefs.downloadOnWifiOnly && Session.metered()) "$what will download on Wi-Fi" else "Downloading $what"
     }
 
-    fun remove(ids: Collection<String>) {
+    fun remove(ids: Collection<String>, byHand: Boolean = true) {
+        if (byHand) Keep.dropped(ids)
         ids.forEach { id -> done.remove(id)?.let { fileFor(it).delete() } }
         waiting.removeAll { it.id in ids }
         save()
@@ -97,7 +99,7 @@ object Downloads {
 
     fun clear() {
         WorkManager.getInstance(Session.app).cancelUniqueWork("downloads")
-        done.clear(); waiting.clear()
+        done.clear(); waiting.clear(); Keep.off()
         dir.deleteRecursively(); index.delete()
     }
 

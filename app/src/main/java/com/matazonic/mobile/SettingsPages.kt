@@ -521,10 +521,13 @@ fun PlayingScreen(nav: Nav) = SettingsPage("Playback", nav) {
         var tap by bind(p::tapAction); Choice("Tapping a song", tap, listOf("list" to "Plays the whole list", "one" to "Plays just that song", "next" to "Plays it next", "queue" to "Adds it to the queue")) { tap = it }
         var auto by bind(p::autoplay); Toggle("Keep playing similar songs", auto, "When the queue runs out") { auto = it }
         var res by bind(p::restoreQueue); Toggle("Remember the queue", res, "Picks up where you left off when you open the app") { res = it }
+        var ho by bind(p::handoff); Toggle("Carry on from other devices", ho, "Start on the TV and pick it up here, or the other way round") { ho = it; if (!it) Handoff.forget() }
         var scr by bind(p::scrobble); Toggle("Count plays on the server", scr, "Used for Most played, Recently played and Last.fm") { scr = it }
     }
     Section("Player screen") {
         var sw by bind(p::swipeArt); Toggle("Swipe the artwork to skip", sw) { sw = it }
+        var wv by bind(p::waveform); Choice("Waveform on the seek bar", wv, listOf("wifi" to "On Wi-Fi", "always" to "Always", "off" to "Off"), "Uses about 1 MB for each new song. Downloaded songs use nothing") { wv = it }
+        var mo by bind(p::artMotion); Choice("Moving artwork", mo, listOf("off" to "Off", "gentle" to "Gentle", "lively" to "Lively"), "The cover drifts and catches the light while music plays") { mo = it }
         var keep by bind(p::keepScreenOn); Toggle("Keep the screen on", keep, "While the player is open") { keep = it }
         var sl by bind(p::sleepFade); Toggle("Sleep timer fades out", sl, "Over the last 30 seconds") { sl = it }
     }
@@ -568,7 +571,7 @@ fun AccountsScreen(nav: Nav) = SettingsPage("Accounts", nav) {
         booksOut = false; if (Player.isBook) Player.stopAll(); BookAuth.signOut(); Session.refresh()
     }
     if (out) Confirm("Sign out of everything?", "This also removes music and books downloaded to this phone. Your settings and layout stay.", "Sign out", onNo = { out = false }) {
-        out = false; Player.stopAll(); BookAuth.signOut(); Downloads.clear(); Background.run(null) { withContext(Dispatchers.IO) { StreamCache.wipe() } }; p.signOut(); Recents.clear(); Qualities.clear(); Importer.reset(); pageCache.clear(); nav.reset(); Session.goOffline(false); Session.refresh()
+        out = false; Player.stopAll(); BookAuth.signOut(); Downloads.clear(); Keep.forget(); Years.forget(); Background.run(null) { withContext(Dispatchers.IO) { StreamCache.wipe() } }; p.signOut(); Recents.clear(); Qualities.clear(); Importer.reset(); pageCache.clear(); nav.reset(); Session.goOffline(false); Session.refresh()
     }
 }
 
@@ -651,12 +654,13 @@ fun StorageScreen(nav: Nav) = SettingsPage("Downloads & storage", nav) {
     Section("Downloads") {
         var wifi by bind(p::downloadOnWifiOnly); Toggle("Download on Wi-Fi only", wifi) { wifi = it; if (Downloads.waiting.isNotEmpty()) Downloads.start(); if (SavedBooks.next() != null) SavedBooks.start(restart = true) }
         var q by bind(p::downloadQuality); Choice("Download quality", q, listOf(0 to "Original", 320 to "320 kbps", 256 to "256 kbps", 192 to "192 kbps", 128 to "128 kbps"), "Smaller files are MP3. Applies to new downloads") { q = it }
-        var fav by bind(p::downloadFavourites); Toggle("Download favourites automatically", fav, "When you tap the heart on a song") { fav = it }
+        var fav by bind(p::downloadFavourites); Toggle("Download a song when I heart it", fav, "It stays until you remove it") { fav = it }
         LinkRow("Download all my favourites now") { Background.run(null) { val a = Session.api!!.starredSongs(); if (a.isEmpty()) Player.toast = "You have no favourite songs yet" else Downloads.add(a) } }
         if (Downloads.done.isNotEmpty() || Downloads.waiting.isNotEmpty()) LinkRow("Remove all music downloads") { clear = true }
         if (SavedBooks.all.isNotEmpty()) LinkRow("Remove all audiobook downloads") { clearBooks = true }
         Hint("Audiobooks and podcasts always download as the original files.")
     }
+    Section("Smart downloads") { LinkRow("Smart downloads", "Keeps your favourites, most played and playlists on the phone by itself", if (Keep.on) "On" else "Off") { nav.go(Page.KeepSettings) } }
     Section("Streaming cache") {
         var c by bind(p::streamCacheMb)
         Choice("Keep songs you've streamed", c, listOf(0 to "Off", 500 to "500 MB", 1000 to "1 GB", 2000 to "2 GB", 5000 to "5 GB", 10000 to "10 GB"), "Playing them again uses no data. The oldest make way for new ones") { c = it }
@@ -666,8 +670,36 @@ fun StorageScreen(nav: Nav) = SettingsPage("Downloads & storage", nav) {
         var a by bind(p::artCacheMb); Choice("Space for artwork", a, listOf(100 to "100 MB", 250 to "250 MB", 500 to "500 MB", 1000 to "1 GB"), "Applies next time the app starts") { a = it }
         LinkRow("Clear artwork") { scope.launch { withContext(Dispatchers.IO) { ctx.imageLoader.diskCache?.clear() }; ctx.imageLoader.memoryCache?.clear(); tick++; Player.toast = "Artwork cleared" } }
     }
-    if (clearBooks) Confirm("Remove all audiobook downloads?", "They'll still be on your server, and your place in each is kept.", "Remove", "Keep", onNo = { clearBooks = false }) { SavedBooks.all.keys.toList().forEach(SavedBooks::remove); clearBooks = false; tick++ }
+    if (clearBooks) Confirm("Remove all audiobook downloads?", "They'll still be on your server, and your place in each is kept.", "Remove", "Keep", onNo = { clearBooks = false }) { Session.prefs.keepBooks = false; SavedBooks.all.keys.toList().forEach { SavedBooks.remove(it) }; clearBooks = false; tick++ }
     if (clear) Confirm("Remove all music downloads?", "They'll still be on your server.", "Remove", "Keep", onNo = { clear = false }) { Downloads.clear(); clear = false; tick++ }
+}
+
+/** What smart downloads should look after. */
+@Composable
+fun KeepScreen(nav: Nav) = SettingsPage("Smart downloads", nav) {
+    val p = Session.prefs
+    var pick by remember { mutableStateOf(false) }
+    var lists by bind(p::keepLists)
+    fun changed() = Keep.schedule(soon = true)
+    Txt("Choose what you always want on this phone. New songs arrive by themselves, and ones you don't need any more make way. Anything you download yourself is left alone.", 14.sp, color = Muted, lines = 5, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
+    Section("Music") {
+        var fav by bind(p::keepFavourites); Toggle("Favourite songs", fav) { fav = it; changed() }
+        LinkRow("Playlists", "Smart ones too", if (lists.isEmpty()) "None" else if (lists.size == 1) lists.values.first() else "${lists.size} chosen") { pick = true }
+        var top by bind(p::keepTop); Choice("Most played songs", top, listOf(0 to "Off", 25 to "Top 25", 50 to "Top 50", 100 to "Top 100", 250 to "Top 250")) { top = it; changed() }
+        var new by bind(p::keepNew); Choice("Newest albums", new, listOf(0 to "Off", 3 to "Last 3", 5 to "Last 5", 10 to "Last 10", 20 to "Last 20"), "As they're added to your server") { new = it; changed() }
+        var mb by bind(p::keepMb); Choice("Most space to use", mb, listOf(1000 to "1 GB", 2000 to "2 GB", 5000 to "5 GB", 10000 to "10 GB", 20000 to "20 GB", 50000 to "50 GB", 0 to "As much as fits"), "Favourites come first, then playlists, most played and new albums") { mb = it; changed() }
+    }
+    if (p.booksOn) Section("Audiobooks") { var b by bind(p::keepBooks); Toggle("Books I'm listening to", b, "The latest three. They're removed once you finish them. This is on top of the music space") { b = it; changed() } }
+    Section(null) {
+        Path("Kept now", "${Keep.songs.count { Downloads.has(it) }} songs" + if (Keep.books.isNotEmpty()) " · ${Keep.books.size} books" else "")
+        if (Downloads.waiting.isNotEmpty()) Path("Waiting", "${Downloads.waiting.size} songs")
+        Path("Last checked", if (p.keepAt == 0L) "Not yet" else android.text.format.DateUtils.getRelativeTimeSpanString(p.keepAt).toString())
+        Keep.problem?.let { Path("Problem", it) }
+        LinkRow(if (Keep.busy) "Checking…" else "Check now") { if (!Keep.busy) Background.run(null) { Player.toast = if (Session.offline) "Turn off offline mode first" else if (Keep.sync()) (if (Downloads.waiting.isEmpty()) "Everything is up to date" else if (p.downloadOnWifiOnly && Session.metered()) "Downloads will start on Wi-Fi" else "Downloading ${Downloads.waiting.size} songs") else Keep.problem ?: "Couldn't check" } }
+        Hint(if (p.downloadOnWifiOnly) "Only on Wi-Fi, as chosen in Downloads & storage. It looks twice a day." else "Can use mobile data, as chosen in Downloads & storage. It looks twice a day.")
+    }
+    if (pick) { val all = load("playlists") { Session.api!!.playlists() }.value.orEmpty()
+        Several("Playlists to keep", (all.map { it.id to it.name } + lists.toList()).distinctBy { it.first }, lists.keys.toList(), { pick = false }) { ids -> lists = ids.associateWith { i -> all.firstOrNull { it.id == i }?.name ?: lists[i].orEmpty() }; changed() } }
 }
 
 // ---------------------------------------------------------------- backup and about

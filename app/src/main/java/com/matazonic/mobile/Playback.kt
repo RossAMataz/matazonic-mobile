@@ -91,18 +91,22 @@ object Player {
                 override fun onEvents(player: M3, events: Events) = sync(c)
                 override fun onIsPlayingChanged(playing: Boolean) {
                     val now = System.currentTimeMillis()
-                    if (!playing) { pausedAt = now; if (isBook) Books.saveNow() else saveQueue() }
+                    if (!playing) { pausedAt = now; if (isBook) Books.saveNow() else { saveQueue(); Handoff.tell(500) } }
                     else {
                         // Back after a break: go back a little so you can pick up the thread.
                         val back = Session.prefs.bookRewind
                         if (isBook && back > 0 && pausedAt > 0 && now - pausedAt > 60_000) Books.skip(-back.toDouble())
                         if (isBook) Books.started()
+                        else Handoff.tell()
                         pausedAt = 0
                         noteRecent()
                     }
                 }
+                override fun onPlaybackStateChanged(state: Int) { if (state == M3.STATE_ENDED && isBook) Books.ended() }
                 override fun onPlayerError(e: PlaybackException) { if (!Sound.recovering) toast = "Couldn't play ${title.ifBlank { "this" }}. ${Sound.problem.ifBlank { "Check your connection." }}" }
                 override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                    // Only a book really ending counts. Skipping can look like a move to the next one for a moment.
+                    if (reason == M3.MEDIA_ITEM_TRANSITION_REASON_AUTO) Books.crossed(item?.mediaId)
                     if (reason != M3.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
                         // A song left part-way through a converted stream goes back to its start.
                         val restarted = item?.requestMetadata?.mediaUri?.getQueryParameterOrNull("timeOffset") != null
@@ -115,19 +119,23 @@ object Player {
                     val s = item?.mediaId?.let { songs[it] } ?: return
                     if (sleepAtEnd && reason == M3.MEDIA_ITEM_TRANSITION_REASON_AUTO) { c.pause(); sleepAtEnd = false }
                     else if (c.playWhenReady && Session.prefs.scrobble && !Cast.onTv) scope.launch { runCatching { Session.api?.scrobble(s.id, false) } }
-                    if (c.playWhenReady) noteRecent()
+                    if (c.playWhenReady) { noteRecent(); Handoff.tell() }
                     saveQueue()
                     keepGoing(s)
                 }
             })
             sync(c)
             pending?.also { pending = null; it() } ?: restoreQueue()
+            Handoff.look()
         }, ContextCompat.getMainExecutor(app))
         scope.launch {
+            var n = 0
             while (true) {
                 delay(500)
                 val c = controller ?: continue
                 if (c.isPlaying) {
+                    // Now and then, in case the phone dies before you press pause.
+                    if (++n % 90 == 0 && !isBook) Handoff.tell(0)
                     position = offsetMs + c.currentPosition
                     val s = current
                     // Count a play halfway through, or after four minutes.
@@ -177,6 +185,7 @@ object Player {
             }
         }
         upNext = list
+        Widget.changed()
     }
 
     fun song(id: String): Song? = songs[id]
@@ -194,8 +203,8 @@ object Player {
 
     fun toggle() { controller?.let { if (it.isPlaying) it.pause() else { if (it.playbackState == M3.STATE_IDLE) it.prepare(); it.play() } } }
     fun pause() { controller?.pause() }
-    fun next() { controller?.seekToNext() }
-    fun previous() { controller?.seekToPrevious() }
+    fun next() { if (isBook) Books.skip(Session.prefs.skipForward.toDouble()) else controller?.seekToNext() }
+    fun previous() { if (isBook) Books.skip(-Session.prefs.skipBack.toDouble()) else controller?.seekToPrevious() }
     fun jumpTo(i: Int) { controller?.run { seekTo(i, 0L); play() } }
     fun remove(i: Int) { controller?.removeMediaItem(i) }
     fun toggleShuffle() { controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }
@@ -235,18 +244,42 @@ object Player {
             ).build()
     }
 
-    fun play(list: List<Song>, start: Int = 0, shuffle: Boolean = false) {
-        val a = Session.api ?: return
+    /** "at" is how far into the first song to begin, in ms. */
+    fun play(list: List<Song>, start: Int = 0, shuffle: Boolean = false, at: Long = 0) {
+        if (Session.api == null) return
         if (list.isEmpty()) { toast = "There's nothing to play here"; return }
-        val c = controller ?: run { pending = { play(list, start, shuffle) }; connect(); return }
-        Books.end(); Session.prefs.lastWasBook = false
-        streamQuality = Session.quality
-        val ordered = if (shuffle) list.shuffled() else list
-        ordered.forEach { songs[it.id] = it }
-        offsetMs = 0L
+        val c = controller ?: run { pending = { play(list, start, shuffle, at) }; connect(); return }
+        val items = ready(if (shuffle) list.shuffled() else list).toMutableList()
+        val first = if (shuffle) 0 else start
         c.shuffleModeEnabled = false
-        c.setMediaItems(ordered.map { build(a, it, 0) }, if (shuffle) 0 else start, 0L)
+        // A converted stream can't jump, so it's asked for from the right place.
+        val conv = at > 0 && converted(list[first])
+        if (conv) { offsetMs = at / 1000 * 1000; items[first] = build(Session.api!!, list[first], (at / 1000).toInt()) }
+        c.setMediaItems(items, first, if (conv) 0L else at)
         c.prepare(); c.play()
+    }
+
+    /** Songs as the player wants them, with whatever was on before let go of. Also used when a car starts the music. */
+    fun ready(list: List<Song>): List<MediaItem> {
+        val a = Session.api ?: return emptyList()
+        Books.end(); Session.prefs.lastWasBook = false
+        streamQuality = Session.quality; offsetMs = 0L
+        list.forEach { songs[it.id] = it }
+        return list.map { build(a, it, 0) }
+    }
+    /** The same for a book, which brings its own items. */
+    fun readyForBook() { offsetMs = 0L }
+
+    /** The songs in the order they're really playing, with which one is on and how far in. A very long queue is trimmed around it. */
+    fun queueNow(): Triple<List<Song>, Int, Long>? {
+        val c = controller ?: return null
+        if (isBook || c.mediaItemCount == 0) return null
+        val tl = c.currentTimeline; val sh = c.shuffleModeEnabled
+        val order = generateSequence(tl.getFirstWindowIndex(sh).takeIf { it != C.INDEX_UNSET }) { i -> tl.getNextWindowIndex(i, M3.REPEAT_MODE_OFF, sh).takeIf { it != C.INDEX_UNSET } }.toList()
+        val from = (order.indexOf(c.currentMediaItemIndex) - 20).coerceAtLeast(0)
+        val list = order.drop(from).take(250).mapNotNull { songs[c.getMediaItemAt(it).mediaId] }
+        val i = list.indexOfFirst { it.id == c.currentMediaItem?.mediaId }
+        return if (i < 0) null else Triple(list, i, offsetMs + c.currentPosition)
     }
 
     /** Audiobook files, starting part-way in. */
@@ -333,7 +366,7 @@ object Player {
     }
 
     fun stopAll() {
-        Books.end()
+        Books.end(); Handoff.forget()
         controller?.run { stop(); clearMediaItems() }
         songs.clear()
     }
@@ -347,6 +380,7 @@ object Player {
                 val u = s.copy(starred = on)
                 songs[s.id] = u; Stars.changed[s.id] = on; Downloads.star(s.id, on)
                 if (current?.id == s.id) current = u
+                PlaybackService.live?.refreshButtons()
                 toast = if (on) "Added to favourites" else "Removed from favourites"
                 if (on && Session.prefs.downloadFavourites && !Downloads.has(s.id)) Downloads.add(listOf(u), quiet = true)
             } catch (e: Exception) { toast = friendly(e) }

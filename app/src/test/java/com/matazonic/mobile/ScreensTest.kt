@@ -43,7 +43,7 @@ import java.util.Collections
 class ScreensTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
     private val server = MockWebServer()
-    private val asked = Collections.synchronizedList(mutableListOf<String>())
+    private val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val art = File("src/main/res/drawable-nodpi").listFiles()!!.filter { it.name.startsWith("mix_") }.sorted()
 
     private fun album(i: Int) = """{"id":"al$i","name":"Test Album $i","artist":"Test Artist $i","coverArt":"al-$i","year":${1980 + i},"artistId":"ar$i","songCount":3}"""
@@ -60,6 +60,11 @@ class ScreensTest {
     private var crowded = false
     private var twoNames = false
     private var lostIndex = false
+    private var fullArtist = false
+    private var oldPlays = false
+    private var yearOfMusic = false
+    private var smartLists = false
+    private val sent = Collections.synchronizedList(mutableListOf<String>())
     private val chart get() = (listOf("Dracula" to "Bram Stoker", "Frankenstein" to "Test Author 3", "A Test Book With Quite a Long Name (Unabridged)" to "Someone New") + (4..25).map { "Chart Book $it" to if (it == 14) "Test Author 2" else "Chart Author $it" })
         .mapIndexed { i, (t, a) -> """{"id":"c$i","name":"$t","artistName":"$a","releaseDate":"2026-11-05","artworkUrl100":"${url()}/items/${i + 10}/cover/100x100bb.png","url":"https://books.apple.com/x","genres":[{"name":"Horror"},{"name":"Audiobooks"}]}""" }.joinToString(",", """{"feed":{"results":[""", "]}}")
     private val books = listOf("Dracula", "The War of the Worlds", "Treasure Island", "Frankenstein")
@@ -76,6 +81,18 @@ class ScreensTest {
             crowded && "/rest/getArtists" in path -> sub(""","artists":{"index":[{"name":"D","artist":[{"id":"ar77","name":"Dave","albumCount":1}]}]}""")
             crowded && "/rest/getArtist?" in path -> sub(""","artist":{"id":"ar77","name":"Dave","album":[{"id":"al77","name":"Alone","artist":"Dave"}]}""")
             crowded && "/rest/getAlbum?" in path -> sub(""","album":{"id":"al77","name":"Alone","artist":"Dave","song":[{"id":"dave","title":"In the Fire","artist":"Dave","album":"Alone","duration":423,"albumId":"al77"}]}""")
+            fullArtist && "/rest/getArtist?" in path -> sub(""","artist":{"id":"ar1","name":"Test Artist","musicBrainzId":"mb1","album":[${listOf("First Record" to "Album", "Second Record" to "Album", "Little EP" to "EP", "One Song" to "Single", "At the Arena" to "Live").withIndex().joinToString(",") { (i, x) -> album(i + 1).replace("Test Album ${i + 1}", x.first).replace("Test Artist ${i + 1}", "Test Artist").replace("\"ar${i + 1}\"", "\"ar1\"").dropLast(1) + ""","releaseTypes":["Album","${x.second}"]}""".let { j -> if (x.second in listOf("EP", "Single")) j.replace("\"Album\",", "") else j } }},{"id":"al9","name":"Big Hits","artist":"Various Artists","artistId":"va","year":1999,"coverArt":"al-9"}]}""")
+            fullArtist && "/rest/getArtistInfo2" in path -> sub(""","artistInfo2":{"biography":"Test Artist are a made-up band. They exist so that this page has something to show, with enough words to run past the four lines that are there to begin with, because a short biography would never need a Read more button and then nobody could tell whether it worked or not. That is really all there is to know about them, apart from this last line.","similarArtist":[{"id":"ar2","name":"Another Band","albumCount":3},{"id":"ar3","name":"The Others","albumCount":1}]}""")
+            smartLists && path.startsWith("/api/playlist?") -> """[{"id":"p1","ownerName":"test","rules":{"all":[{"any":[{"is":{"genre":"Rock"}},{"is":{"genre":"Metal"}}]},{"is":{"loved":true}},{"notInTheLast":{"lastplayed":180}}],"sort":"random","limit":100}},{"id":"p2","ownerName":"other","rules":{"all":[]}},{"id":"p3","ownerName":"test","rules":null}]"""
+            smartLists && path == "/api/playlist" -> """{"id":"new1"}"""
+            smartLists && path == "/api/playlist/new1" -> """{"id":"new1","rules":{"all":[]}}"""
+            smartLists && path == "/api/playlist/p1" -> """{"id":"p1","comment":"keep me","public":true,"rules":{"all":[]}}"""
+            yearOfMusic && path.startsWith("/api/song?") -> { val names = listOf("The Test Band", "Another Group", "Somebody", "Quartet", "Solo Act", "Extra"); (0 until 60).joinToString(",", "[", "]") { """{"id":"y$it","title":"${listOf("Midnight Something", "A Song With Quite a Long Name That Goes On", "Third Time", "Four", "High Five").getOrElse(it) { i -> "Song $i" }}","artist":"${names[it % 6]}","artistId":"ar${it % 6}","album":"Album ${it % 7}","albumId":"al${it % 7}","duration":240,"playCount":${120 - it},"year":${1990 + it % 5},"genre":"${if (it % 3 == 0) "Metal" else "Rock"}","playDate":"${java.time.LocalDate.now().year}-0${it % 9 + 1}-10T10:00:00Z"}""" } }
+            fullArtist && "/rest/getTopSongs" in path -> sub(""","topSongs":{"song":${list(6, ::song)}}""")
+            plays && "/rest/getRandomSongs" in path -> sub(""","randomSongs":{"song":${list(4) { song(it + 40) }}}""")
+            "/rest/getSimilarSongs?" in path -> sub(""","similarSongs":{"song":${list(8) { song(it + 20) }}}""")
+            oldPlays && path.startsWith("/api/song?") -> (1..12).joinToString(",", "[", "]") { """{"id":"o$it","title":"Old Song $it","artist":"Test Artist","album":"Test Album 1","albumId":"al$it","duration":200,"playCount":${90 - it},"playDate":"${java.time.OffsetDateTime.now().minusDays(if (it == 1) 2L else 200L + it * 30)}"}""" }
+            oldPlays && "/rest/getRandomSongs" in path -> sub(""","randomSongs":{"song":${list(4) { song(it + 40) }}}""")
             "/rest/getArtists" in path -> sub(""","artists":{"index":[{"name":"T","artist":[{"id":"ar1","name":"Test Artist","albumCount":3}]}]}""")
             "/rest/getArtist?" in path -> sub(""","artist":{"id":"ar1","name":"Test Artist","album":${list(5, ::album)}}""")
             "/rest/ping" in path -> if ("u=bad" in path) """{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}""" else sub("")
@@ -138,7 +155,7 @@ class ScreensTest {
     @Before fun start() {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(r: RecordedRequest): MockResponse {
-                val p = r.path!!; asked += p
+                val p = r.path!!; asked += p; if (r.method != "GET") sent += "${r.method} $p ${r.getHeader("Content-Type")} ${r.body.readUtf8()}"
                 if ("getCoverArt" in p || "/cover" in p || "/api/authors/" in p) return MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(art[Math.floorMod(p.substringAfter("&id=").substringBefore("&").hashCode() + p.substringAfter("/items/").take(2).hashCode(), art.size)].readBytes()))
                 return reply(p)?.let { MockResponse().setBody(it) } ?: MockResponse().setResponseCode(404)
             }
@@ -310,6 +327,68 @@ class ScreensTest {
         list.performScrollToNode(hasText("Explore reviews")); wait("Goodreads"); wait("Fable"); shot("book5")
         assertTrue(asked.any { "filter=series." in it }); assertTrue(asked.any { "filter=genres." in it })
     }
+    @Test fun seriesListenSwitch() {
+        signIn(); show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("Series listen"); wait("Carry on to The War of the Worlds when this one ends"); shot("series-listen")
+        ui.onNodeWithText("Series listen").performClick(); wait("Next: The War of the Worlds"); assertTrue(Books.seriesOn("se1")); assertTrue("seriesListen" !in Session.prefs.export().toString())
+        ui.onNodeWithText("Series listen").performClick(); assertTrue(!Books.seriesOn("se1"))
+    }
+    @Test fun artistPage() {
+        val old = Encyclopedia.fetch; val looked = Collections.synchronizedList(mutableListOf<String>())
+        fun g(i: Int, t: String, k: String, y: Int) = """{"id":"rg$i","title":"$t","primary-type":"$k","secondary-types":[],"first-release-date":"$y-05-01"}"""
+        Encyclopedia.fetch = { looked += it; """{"release-group-count":5,"release-groups":[${g(1, "First Record", "Album", 1981)},${g(2, "Second Record", "Album", 1984)},${g(3, "The Lost One", "Album", 1990)},${g(4, "Little EP", "EP", 1982)},${g(5, "Rare Single", "Single", 1983)}]}""" }
+        try {
+            val nav = Nav().apply { go(Page.ArtistPage("ar1", "Test Artist")) }; signIn(); fullArtist = true; show(nav); wait("Biography"); wait("Artist radio"); wait("2 albums  ·  1 EP  ·  1 single  ·  1981–1985"); shot("artist")
+            ui.onNodeWithText("Read more").performClick(); wait("Read less"); ui.onNodeWithText("Read less").performClick()
+            val list = ui.onAllNodes(androidx.compose.ui.test.hasScrollToIndexAction())[0]
+            list.performScrollToNode(hasText("Little EP")); shot("artist2"); list.performScrollToNode(hasText("Appears on")); list.performScrollToNode(hasText("Another Band")); wait("Big Hits"); shot("artist3")
+            assertTrue(looked.isEmpty())
+            ui.onNodeWithText("See everything they've released").performScrollTo().performClick(); wait("You have 2 of 3"); wait("The Lost One"); shot("discography")
+            assertTrue(looked.all { "artist=mb1" in it }); assertEquals(3, looked.size); ui.onNodeWithText("Singles 1").performClick(); wait("You have 0 of 1")
+        } finally { Encyclopedia.fetch = old }
+    }
+    @Test fun biographyFromWikipedia() {
+        val old = Encyclopedia.fetch
+        Encyclopedia.fetch = { u -> when {
+            "release-group?query" in u && "Album%201%22" in u -> """{"release-groups":[{"title":"Test Album 1","artist-credit":[{"artist":{"id":"wrong","name":"Test Artist Band"}}]}]}"""
+            "release-group?query" in u -> """{"release-groups":[{"title":"Another Album","artist-credit":[{"artist":{"id":"wrong","name":"Test Artist"}}]},{"title":"Test Album 2","artist-credit":[{"artist":{"id":"right","name":"Test Artist"}}]}]}"""
+            "artist/right" in u -> """{"relations":[{"type":"wikidata","url":{"resource":"https://www.wikidata.org/wiki/Q5"}}]}"""
+            "wikidata" in u -> """{"entities":{"Q5":{"sitelinks":{"enwiki":{"title":"Test Artist (band)"}}}}}"""
+            else -> """{"query":{"pages":[{"extract":"Found on Wikipedia."}]}}""" } }
+        try { signIn(); show(Nav().apply { go(Page.ArtistPage("ar1", "Test Artist")) }); wait("Find a biography"); ui.onNodeWithText("Find a biography").performClick(); wait("Found on Wikipedia."); wait("From Wikipedia (CC BY-SA)") } finally { Encyclopedia.fetch = old }
+    }
+    @Test fun forgottenMusic() {
+        signIn(); oldPlays = true; val m = Music(Session.api!!) { emptySet() }
+        val got = kotlinx.coroutines.runBlocking { m.forgotten(20) }; assertEquals(11, got.size); assertTrue(got.none { it.first.id == "o1" }); assertTrue(got.all { it.second.startsWith("Last played ") })
+        val radio = kotlinx.coroutines.runBlocking { Session.api!!.albumRadio(Album("al1", "A", "B", null, 0, "", "", 0, 2), listOf(Song("s1", "", "", "", null, 1, 1), Song("s2", "", "", "", null, 1, 2))) }
+        assertTrue(radio.first().id in listOf("s1", "s2")); assertEquals(radio.size, radio.map { it.id }.distinct().size); assertTrue(radio.size > 8)
+        show(); wait("Forgotten music"); ui.onNodeWithText("Forgotten music").performScrollTo(); shot("forgotten"); ui.onNodeWithText("Forgotten music").performClick(); wait("Old favourites, and songs still waiting for a turn"); shot("forgotten2")
+    }
+    @Test fun neverPlayedFillsInForForgotten() { signIn(); plays = true; val got = kotlinx.coroutines.runBlocking { oldPlays = false; Music(Session.api!!) { emptySet() }.forgotten(20) }; assertTrue(got.all { it.second == "Not played yet" }) }
+    @Test fun playerWithAWaveform() {
+        signIn(); Waves.save("s1", Waves.shape(FloatArray(Waves.PARTS) { (0.25f + 0.2f * kotlin.math.sin(it / 9f) + 0.12f * kotlin.math.sin(it * 1.7f)) })!!)
+        for (style in listOf("gentle", "lively", "off")) assertTrue(style, runCatching { Session.prefs.artMotion = style }.isSuccess)
+        Session.prefs.artMotion = "lively"; fakeSong(); show(Nav().apply { playerOpen = true }); wait("Playing from"); shot("player-wave")
+        assertEquals(Waves.PARTS, Waves.saved("s1")!!.size); assertEquals(null, Waves.saved("s2"))
+    }
+    @Test fun homeScreenWidget() {
+        signIn(); val c = ApplicationProvider.getApplicationContext<Application>()
+        fun has(v: android.view.View, id: Int) = v.findViewById<android.view.View>(id)
+        fakeSong(); Session.prefs.savedBook = """{"id":"b0","episode":"","title":"Dracula","author":"Bram Stoker"}"""
+        val s = Widget.state(); assertEquals("Test Song 1", s.title); assertTrue(s.playing); assertEquals("Dracula", s.carryOn?.third)
+        val art = android.graphics.BitmapFactory.decodeFile(this.art[3].path); val d = c.resources.displayMetrics.density
+        var n = 0
+        fun check(st: WidgetState, tall: Boolean, w: Int, h: Int): android.view.View {
+            val v = Widget.views(c, st, if (st.art != null) art else null, tall).apply(c, android.widget.FrameLayout(c))
+            v.measure(android.view.View.MeasureSpec.makeMeasureSpec((w * d).toInt(), android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec((h * d).toInt(), android.view.View.MeasureSpec.EXACTLY)); v.layout(0, 0, v.measuredWidth, v.measuredHeight)
+            val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888); v.draw(android.graphics.Canvas(b)); File("build/screens/widget${++n}.png").outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            return v
+        }
+        val big = check(s, true, 340, 140); assertEquals(android.view.View.VISIBLE, has(big, R.id.w_book).visibility); assertEquals("Pause", has(big, R.id.w_play).contentDescription)
+        assertEquals(android.view.View.GONE, has(check(s, false, 340, 80), R.id.w_book).visibility)
+        // Nothing running: it shows what was on last. Nothing ever played: it just opens the app.
+        Player.hasMedia = false; Session.prefs.lastWasBook = true; assertEquals("Dracula", Widget.state().title); assertTrue(Widget.state().book); Session.prefs.lastWasBook = false; Session.prefs.savedBook = ""
+        val none = check(Widget.state(), true, 340, 80); assertEquals(android.view.View.GONE, has(none, R.id.w_play).visibility)
+    }
     @Test fun ratingsCanBeSwitchedOff() { signIn(); Session.prefs.bookRatings = false; show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("Carry on"); wait("BY"); assertTrue(asked.none { "/api/search/books" in it }) }
     @Test fun tappingAnAuthor() { signIn(); show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("BY"); ui.onNodeWithText("Bram Stoker").performScrollTo().performClick(); wait("Treasure Island"); assertTrue(asked.any { "filter=authors." in it }) }
     @Test fun importAPlaylist() {
@@ -317,7 +396,7 @@ class ScreensTest {
         val rows = listOf("Test Song 1" to 181, "Test Song 2 (Live)" to 182, "Not Here At All" to 200).joinToString(",") { (t, d) -> """{"title":"$t","subtitle":"Test Artist","duration":${d * 1000},"entityType":"track"}""" }
         PlaylistReader.fetch = { it to """<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"Road Trip","coverArt":{"sources":[{"url":"https://img.example/cover"}]},"trackList":[$rows]}}}}}}</script>""" }
         try {
-            val nav = Nav().apply { tab(Tab.Library) }; signIn(); show(nav); wait("Import a playlist"); shot("import-button"); ui.onNodeWithText("Import a playlist").performClick()
+            val nav = Nav().apply { tab(Tab.Library) }; signIn(); show(nav); wait("Import"); shot("import-button"); ui.onNodeWithText("Import").performClick()
             wait("Choose a file"); shot("import"); ui.onNodeWithText("Playlist link").performTextInput("https://open.spotify.com/playlist/abc"); ui.onNodeWithText("Find my songs").performClick()
             wait("1 found · 1 to check · 1 you don't have"); wait("Not Here At All"); shot("import-review"); assertEquals(listOf("s1"), Importer.songs.map { it.id })
             ui.onNode(androidx.compose.ui.test.hasContentDescription("Use Test Song 2")).performScrollTo().performClick(); wait("Save as a playlist (2 songs)"); assertEquals("Road Trip", Importer.name)
@@ -378,7 +457,7 @@ class ScreensTest {
     @Test fun topFiveJoinsAnOldLayout() {
         val p = Session.prefs; val old = listOf(RowSpec("a", Source(Kind.Newest)), RowSpec("b", Source(Kind.Random), on = false))
         p.musicRows = Layout.encode(old); p.layoutVersion = 2; Layout.load()
-        assertEquals(old + listOf(Kind.TopSongs, Kind.TopAlbums).map { RowSpec(it.name, Source(it)) }, Layout.music)
+        assertEquals(listOf(RowSpec("MusicYear", Source(Kind.MusicYear))) + old + listOf(Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten).map { RowSpec(it.name, Source(it)) }, Layout.music)
         Layout.save(false, old); Layout.load(); assertEquals(old, Layout.music)
     }
     @Test fun ownMixCovers() {
@@ -494,5 +573,49 @@ class ScreensTest {
         Player.hasMedia = true; Player.title = "Test Song 1"; Player.artist = "Test Artist"; Player.artUri = a.coverUrl("al-1", 800)
         Player.isPlaying = true; Player.duration = 348_000; Player.position = 147_000
         Player.current = Song("s1", "Test Song 1", "Test Artist", "Test Album 1", "al-1", 348, 1, suffix = "flac", bitRate = 900)
+    }
+
+    @Test fun smartPlaylistNew() {
+        signIn(); smartLists = true; show(Nav().apply { tab(Tab.Library) }); wait("Smart · fills itself"); shot("smart-library")
+        ui.onNodeWithText("Smart").performClick(); wait("Start from an idea"); shot("smart-new")
+        ui.onNodeWithText("Forgotten favourites").performClick(); wait("Favourites · Not played for 6 months"); ui.onNodeWithText("Added in the last").performScrollTo(); shot("smart-new2")
+        ui.onNodeWithText("Create").performClick(); ui.waitUntil(20_000) { sent.any { it.startsWith("POST /api/playlist ") } && asked.any { "/rest/getPlaylist?" in it && "id=new1" in it } }
+        // With anything after "application/json" the server would make an empty playlist instead.
+        val s = sent.first { it.startsWith("POST /api/playlist ") }; assertTrue(s, s.startsWith("POST /api/playlist application/json {")); val o = org.json.JSONObject(s.substringAfter("json "))
+        assertEquals("Forgotten favourites", o.getString("name")); assertEquals(SmartRules(loved = true, rested = 180), SmartRules.of(o.getJSONObject("rules")))
+    }
+    @Test fun smartPlaylistEdit() {
+        signIn(); smartLists = true; show(Nav().apply { tab(Tab.Library); go(Page.PlaylistPage("p1", "Test Playlist")) }); wait("Test Song 2"); ui.waitUntil(10_000) { pageCache["smart"] != null }
+        ui.onNode(androidx.compose.ui.test.hasContentDescription("Playlist options")).performClick(); wait("Edit the rules"); ui.onNodeWithText("Edit the rules").performClick(); wait("Rock or Metal · Favourites · Not played for 6 months"); shot("smart-edit")
+        ui.onNodeWithText("Save").performClick(); ui.waitUntil(20_000) { sent.any { it.startsWith("PUT /api/playlist/p1") } }
+        val o = org.json.JSONObject(sent.first { it.startsWith("PUT") }.substringAfter("json ")); assertEquals("keep me", o.getString("comment")); assertTrue(o.getBoolean("public"))
+    }
+    @Test fun smartDownloadsPage() { signIn(); show(Nav().apply { go(Page.KeepSettings) }); wait("Favourite songs"); shot("keep"); assertEquals(false, Keep.on) }
+    @Test fun yearInMusic() {
+        signIn(); yearOfMusic = true; val y = java.time.LocalDate.now().year; val nav = Nav().apply { musicReview = y }
+        show(nav); wait("Next"); shot("music1"); var n = 1
+        while (ui.onAllNodes(hasText("Next")).fetchSemanticsNodes().isNotEmpty()) { ui.onNodeWithText("Next").performClick(); ui.waitForIdle(); n++; shot("music$n") }
+        assertEquals(8, n); wait("Share"); wait("Play top 50"); ui.onNodeWithText("Save as list").performClick(); repeat(10) { ui.waitForIdle(); Thread.sleep(100) }; try { ui.waitUntil(10_000) { asked.any { "/rest/createPlaylist" in it && "songId=y0" in it } } } catch (e: Throwable) { ui.onRoot().captureRoboImage("build/screens/failed.png"); throw AssertionError("${Player.toast} ${asked.takeLast(3)}", e) }
+        // It's been written down, so January can't spoil it.
+        assertEquals(120, Years.counts(y)!!["y0"]); Years.forget()
+    }
+    @Test fun carryOnCard() {
+        signIn(); Handoff.found = SharedQueue(listOf(Song("a", "Test Song", "Test Artist", "", "al-1", 200, 1)), 0, 83_000, "Matazonic", "x")
+        try { show(); wait("Carry on from your TV"); wait("Your mixes"); shot("home-carry-on"); ui.onNode(androidx.compose.ui.test.hasContentDescription("No thanks")).performClick(); ui.waitForIdle(); assertEquals("x", Session.prefs.handoffNo); assertEquals(null, Handoff.found) } finally { Handoff.found = null }
+    }
+    @Test fun olderMusicLayoutGainsTheYearOnce() {
+        val p = Session.prefs; p.musicRows = Layout.encode(Layout.musicDefault().filter { it.source.kind != Kind.MusicYear }); p.layoutVersion = 4; Layout.load(); assertEquals(Kind.MusicYear, Layout.music[1].source.kind)
+        Layout.save(false, Layout.music.filter { it.source.kind != Kind.MusicYear }); Layout.load(); assertTrue(Layout.music.none { it.source.kind == Kind.MusicYear })
+    }
+    @Test fun smartRulesGoThereAndBack() {
+        val all = SmartRules(listOf("Rock", "R&B"), "Queen", 1990, 1999, true, 4, 3, 180, 365, 30, true, listOf("1", "5"), "-playcount", 50)
+        assertEquals(all, SmartRules.of(org.json.JSONObject(all.toJson().toString())))
+        assertEquals(SmartRules(), SmartRules.of(SmartRules().toJson())); Smart.ideas.forEach { (n, r) -> assertEquals(n, r, SmartRules.of(org.json.JSONObject(r.toJson().toString()))) }
+        assertEquals(SmartRules(from = 1980), SmartRules.of(SmartRules(from = 1980).toJson())); assertEquals(SmartRules(to = 1980), SmartRules.of(SmartRules(to = 1980).toJson()))
+        assertEquals("""{"all":[{"is":{"playcount":0}}],"sort":"random","limit":100}""", SmartRules(plays = -1).toJson().toString())
+        assertEquals("Rock or R&B · Queen · 1990 to 1999 · Favourites · 4 stars and up · Played 3 times or more · Not played for 6 months · Played in the last year · Added in the last month · Hi-res · Celtic", all.words(listOf(Library("1", "Celtic"), Library("2", "Xmas"))))
+        // Made somewhere else with things this app can't show: left alone.
+        for (o in listOf("""{"any":[{"is":{"loved":true}}],"sort":"title","limit":5}""", """{"all":[{"is":{"comment":"x"}}],"sort":"title","limit":5}""", """{"all":[{"is":{"loved":true}}],"sort":"bpm","limit":5}""", """{"all":[{"is":{"playcount":4}}],"sort":"title","limit":5}""", """{"all":[{"is":{"loved":true}}],"sort":"title","limit":5,"order":"desc"}"""))
+            assertEquals(o, null, SmartRules.of(org.json.JSONObject(o)))
     }
 }

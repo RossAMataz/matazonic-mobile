@@ -33,6 +33,8 @@ data class Book(
     val progress: Double = 0.0, val left: Double = 0.0, val episodeId: String? = null, val episodeTitle: String? = null,
     /** When it was added to the server, in ms, and the year it came out. 0 when unknown. */
     val added: Long = 0, val year: Int = 0,
+    /** Its number in the series being looked at, when the server says. */
+    val number: String = "",
 )
 data class Episode(val id: String, val title: String, val duration: Double, val bookId: String = "", val podcast: String = "")
 data class Author(val id: String, val name: String, val books: Int, val picture: String?)
@@ -58,6 +60,16 @@ fun bookTarget(starts: List<Double>, index: Int, positionMs: Long, seconds: Int)
     val i = fileAt(starts, t)
     return i to ((t - starts.getOrElse(i) { 0.0 }) * 1000).toLong()
 }
+
+/** The first book after this one in the series that isn't finished, leaving out other editions of the same book. */
+fun nextAfter(all: List<Book>, id: String, done: Set<String>): Book? {
+    val i = all.indexOfFirst { it.id == id }; if (i < 0) return null
+    val me = all[i]
+    return all.drop(i + 1).firstOrNull { it.id !in done && bare(it.title) != bare(me.title) && !(it.number.isNotBlank() && it.number == me.number) }
+}
+
+/** Which book a queue item belongs to: "abs:<book>:<file>". */
+fun bookOf(mediaId: String?): String? = mediaId?.takeIf { it.startsWith("abs:") }?.removePrefix("abs:")?.substringBeforeLast(':')
 
 /** Audiobookshelf: audiobooks and podcasts, with your place kept in sync with the server. */
 object Books {
@@ -118,6 +130,7 @@ object Books {
             o.getString("id"), md.optString("title", "Untitled"), md.optString(if (pod) "author" else "authorName"), pod,
             left = media.optDouble("duration", 0.0).takeIf { !it.isNaN() } ?: 0.0,
             episodeId = ep?.optString("id"), episodeTitle = ep?.optString("title"),
+            number = md.optJSONObject("series")?.let { s -> with(BookAuth) { s.text("sequence") } }.orEmpty(),
             added = o.optLong("addedAt"), year = Regex("\\d{4}").find(md.optString("publishedYear").ifBlank { md.optString("releaseDate") })?.value?.toInt() ?: 0,
         )
     }
@@ -214,6 +227,11 @@ object Books {
     /** Everything needed to keep a book or episode on the phone. */
     suspend fun forDownload(id: String, episodeId: String?): SavedBook = withContext(Dispatchers.IO) {
         if (call("/api/me").optJSONObject("permissions")?.optBoolean("download", true) == false) throw SubsonicException("Downloads aren't allowed for this audiobook login")
+        describe(id, episodeId)
+    }
+
+    /** A book's files, chapters and so on, with the server's place in it noted down. */
+    private suspend fun describe(id: String, episodeId: String?): SavedBook = withContext(Dispatchers.IO) {
         val media = call("/api/items/$id?expanded=1").getJSONObject("media")
         val md = media.optJSONObject("metadata") ?: JSONObject()
         fun text(k: String) = md.optString(k).takeIf { it != "null" }.orEmpty()
@@ -335,7 +353,7 @@ object Books {
             .put("supportedMimeTypes", JSONArray(listOf("audio/mpeg", "audio/mp4", "audio/aac", "audio/flac", "audio/ogg", "audio/opus", "audio/x-m4b", "audio/webm"))),
     )
 
-    private fun items(b: NowBook, urls: List<String>): List<MediaItem> = urls.mapIndexed { i, path ->
+    private fun items(b: NowBook, urls: List<String>, starts: List<Double> = this.starts): List<MediaItem> = urls.mapIndexed { i, path ->
         // A downloaded copy always wins, so it plays without a connection.
         val u = SavedBooks.file(placeKey(b.id, b.episodeId), path)?.let(Uri::fromFile) ?: Uri.parse(base + path)
         MediaItem.Builder().setMediaId("abs:${b.id}:$i").setUri(u)
@@ -346,38 +364,46 @@ object Books {
             ).build()
     }
 
-    /** Starts a play session on the server, which remembers where you got to. */
+    /** A book ready for the player: its files, and which one to start in and where. */
+    class Ready(val items: List<MediaItem>, val index: Int, val ms: Long, val live: Boolean)
+    private fun ready(b: NowBook, urls: List<String>, from: Double, live: Boolean): Ready { val i = fileAt(starts, from); return Ready(items(b, urls), i, ((from - starts[i]) * 1000).toLong().coerceAtLeast(0), live) }
+
     fun play(id: String, title: String, episodeId: String? = null, at: Double? = null) {
         Player.toast = "Opening $title…"
         scope.launch {
             try {
-                close()
-                SavedBooks.get(placeKey(id, episodeId))?.let { playSaved(it, at); return@launch }
-                if (Session.offline) { Player.toast = "$title isn't on your phone. Turn off offline mode to stream it."; return@launch }
-                flush()
-                val s = withContext(Dispatchers.IO) { open(id, episodeId) }
-                val tracks = (s.optJSONArray("audioTracks") ?: JSONArray()).objects()
-                if (tracks.isEmpty()) { Player.toast = "There's nothing to play in $title"; return@launch }
-                starts = tracks.map { it.optDouble("startOffset", 0.0) }
-                val b = NowBook(id, episodeId, s.optString("displayTitle", title), s.optString("displayAuthor"), s.optDouble("duration", 0.0), parseChapters(s.optJSONArray("chapters")))
-                // A place the server still hasn't got is newer than the one it just gave us.
-                val from = at ?: places().optJSONObject(placeKey(id, episodeId))?.takeIf { !it.optBoolean("sent") }?.optDouble("t") ?: s.optDouble("currentTime", 0.0)
-                val urls = tracks.map { it.getString("contentUrl") }
-                session = s.optString("id"); now = b; owed = 0.0; checked = true
-                remember(b, urls)
-                note(from)
-                val idx = fileAt(starts, from)
+                val r = open(id, title, episodeId, at)
                 Player.toast = null
-                Player.playItems(items(b, urls), idx, ((from - starts[idx]) * 1000).toLong().coerceAtLeast(0))
-                startSync()
-            } catch (e: Exception) {
-                Player.toast = "Couldn't open $title. ${friendly(e)}"
-            }
+                Player.playItems(r.items, r.index, r.ms)
+                // Without a session yet, that begins once it's really playing.
+                if (r.live) startSync()
+            } catch (e: Unplayable) { Player.toast = e.message } catch (e: Exception) { Player.toast = "Couldn't open $title. ${friendly(e)}" }
         }
     }
+    class Unplayable(m: String) : Exception(m)
 
-    /** Plays a downloaded book. The server is asked for a newer place, but never waited on for long. */
-    private suspend fun playSaved(s: SavedBook, at: Double?) {
+    /** Gets a book ready, from the phone when it's here, and otherwise with a play session on the server, which remembers where you got to. */
+    suspend fun open(id: String, title: String, episodeId: String?, at: Double?): Ready {
+        close()
+        SavedBooks.get(placeKey(id, episodeId))?.let { return openSaved(it, at) }
+        if (Session.offline) throw Unplayable("$title isn't on your phone. Turn off offline mode to stream it.")
+        flush()
+        val s = withContext(Dispatchers.IO) { open(id, episodeId) }
+        val tracks = (s.optJSONArray("audioTracks") ?: JSONArray()).objects()
+        if (tracks.isEmpty()) throw Unplayable("There's nothing to play in $title")
+        starts = tracks.map { it.optDouble("startOffset", 0.0) }
+        val b = NowBook(id, episodeId, s.optString("displayTitle", title), s.optString("displayAuthor"), s.optDouble("duration", 0.0), parseChapters(s.optJSONArray("chapters")))
+        // A place the server still hasn't got is newer than the one it just gave us.
+        val from = at ?: places().optJSONObject(placeKey(id, episodeId))?.takeIf { !it.optBoolean("sent") }?.optDouble("t") ?: s.optDouble("currentTime", 0.0)
+        val urls = tracks.map { it.getString("contentUrl") }
+        session = s.optString("id"); now = b; owed = 0.0; checked = true
+        remember(b, urls)
+        note(from)
+        return ready(b, urls, from, true)
+    }
+
+    /** A downloaded book. The server is asked for a newer place, but never waited on for long. */
+    private suspend fun openSaved(s: SavedBook, at: Double?): Ready {
         var asked = at != null
         var theirs: JSONObject? = null
         if (at == null && !Session.offline && prefs.booksOn) runCatching {
@@ -394,10 +420,7 @@ object Books {
         session = null; now = b; owed = 0.0; checked = asked
         remember(b, urls)
         if (asked) note(from)
-        val idx = fileAt(starts, from)
-        Player.toast = null
-        // The session with the server, if it can be reached, begins once it's really playing.
-        Player.playItems(items(b, urls), idx, ((from - starts[idx]) * 1000).toLong().coerceAtLeast(0))
+        return ready(b, urls, from, false)
     }
 
     // ---------------------------------------------------------------- your place, kept on the phone too
@@ -504,6 +527,105 @@ object Books {
         }
     }
 
+    // ---------------------------------------------------------------- series listen
+    /** The next book in the series, already queued behind this one so the sound never stops. */
+    class NextUp(val book: SavedBook, val from: Double)
+    var next by mutableStateOf<NextUp?>(null)
+        private set
+    /** The book it's been settled that nothing follows. */
+    private var alone: String? = null
+    private var lastLook = 0L
+
+    fun seriesOn(id: String) = id in prefs.seriesListen
+    fun setSeries(id: String, on: Boolean) {
+        prefs.seriesListen = if (on) prefs.seriesListen + id else prefs.seriesListen - id
+        if (!on) stopAfterThis()
+        alone = null; lastLook = 0
+    }
+
+    /** What would play after this book. Without a connection, only downloaded books count. */
+    suspend fun nextInSeries(id: String, s: InSeries): Book? {
+        if (!Session.offline) try {
+            val all = filtered("series", s.id)
+            val done = withContext(Dispatchers.IO) { (call("/api/me").optJSONArray("mediaProgress") ?: JSONArray()).objects().filter { it.optBoolean("isFinished") }.map { it.optString("libraryItemId") }.toSet() }
+            return nextAfter(all, id, done)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { /* Fall back to what's on the phone. */ }
+        val saved = SavedBooks.finished.filter { it.episodeId == null }.mapNotNull { b -> b.info.series.firstOrNull { it.id == s.id }?.let { b to it.number } }.sortedBy { Regex("\\d+(\\.\\d+)?").find(it.second)?.value?.toDoubleOrNull() ?: Double.MAX_VALUE }
+        val places = places()
+        val done = saved.map { it.first }.filter { b -> b.duration > 0 && (places.optJSONObject(b.key)?.optDouble("t") ?: 0.0) > b.duration - 15 }.map { it.id }.toSet()
+        return nextAfter(saved.map { (b, n) -> Book(b.id, b.title, b.author, false, number = n) }, id, done)
+    }
+
+    private var looking = false
+    private var startIt = false
+
+    /** In the last few minutes of a book, queues the next one. */
+    private fun lineUp(t: Double) {
+        val b = now ?: return; val ms = System.currentTimeMillis()
+        if (b.duration <= 0 || (b.duration - t) / prefs.bookSpeed > 180 || ms - lastLook < 20_000) return
+        lastLook = ms; findNext()
+    }
+
+    /** The book has ended with nothing queued, because the server was slow or you jumped to the very end. Better late than never. */
+    fun ended() { if (next == null) { startIt = true; if (!findNext()) startIt = false } }
+
+    /** False when there's no point looking. */
+    internal fun findNext(): Boolean {
+        val b = now ?: return false
+        if (looking) return true
+        if (prefs.seriesListen.isEmpty() || next != null || alone == b.id || b.episodeId != null || Cast.active != null) return false
+        looking = true
+        scope.launch {
+            try {
+                val s = detail(b.id).about.series.firstOrNull { seriesOn(it.id) }
+                val n = s?.let { nextInSeries(b.id, it) }
+                if (n == null) { if (now === b) alone = b.id; return@launch }
+                val book = SavedBooks.get(n.id) ?: describe(n.id, null)
+                val c = Player.controller
+                if (now !== b || next != null || alone == b.id || Cast.active != null || c == null || !seriesOn(s.id)) return@launch
+                val place = places().optJSONObject(book.key)?.optDouble("t") ?: 0.0
+                next = NextUp(book, if (book.duration > 0 && place > book.duration - 15) 0.0 else place)
+                val at = c.mediaItemCount
+                c.addMediaItems(items(nowBook(book), book.files.map { it.url }, book.files.map { it.start }))
+                if (startIt && c.playbackState == androidx.media3.common.Player.STATE_ENDED) { c.seekTo(at, 0); crossed("abs:${book.id}:0"); c.prepare(); c.play() }
+            } catch (e: Exception) { android.util.Log.w("Matazonic", "Next in the series", e) } finally { looking = false; startIt = false }
+        }
+        return true
+    }
+    private fun nowBook(s: SavedBook) = NowBook(s.id, s.episodeId, s.title, s.author, s.duration, s.chapters)
+
+    /** Changed your mind: this book ends and nothing follows it. */
+    fun stopAfterThis() {
+        val n = next ?: return
+        next = null; alone = now?.id
+        val c = Player.controller ?: return
+        val from = (0 until c.mediaItemCount).firstOrNull { bookOf(c.getMediaItemAt(it).mediaId) == n.book.id } ?: return
+        c.removeMediaItems(from, c.mediaItemCount)
+    }
+    /** The sound is moving to another device, which only takes the book that's on. */
+    fun dropNext() { next = null }
+
+    /** The player has run on into the next book. The one before is finished. */
+    fun crossed(mediaId: String?) {
+        val n = next ?: return; val old = now ?: return; val c = Player.controller ?: return
+        if (bookOf(mediaId) != n.book.id) return
+        next = null; alone = null; lastLook = 0
+        val k = placeKey(old.id, old.episodeId); val at = System.currentTimeMillis()
+        edit { it.put(k, JSONObject().put("t", old.duration).put("at", at).put("dur", old.duration).put("sent", false)) }
+        val l = Leaving(session, k, old.duration, at, owed)
+        starts = n.book.files.map { it.start }
+        val b = nowBook(n.book); now = b; session = null; owed = 0.0; checked = true
+        remember(b, n.book.files.map { it.url }); note(n.from)
+        val first = (0 until c.mediaItemCount).firstOrNull { bookOf(c.getMediaItemAt(it).mediaId) == b.id } ?: 0
+        if (first > 0) c.removeMediaItems(0, first)
+        if (n.from > 1) { val i = fileAt(starts, n.from); c.seekTo(i, ((n.from - starts[i]) * 1000).toLong()) }
+        Player.toast = "Next in the series: ${b.title}"
+        scope.launch {
+            finish(l)
+            withContext(Dispatchers.IO) { runCatching { ask("PATCH", "/api/me/progress/$k", JSONObject().put("isFinished", true)) } }
+        }
+    }
+
     /** Forgets the last book and every saved place, when someone signs out. */
     fun forget() { prefs.savedBook = ""; prefs.lastWasBook = false; prefs.bookPlaces = "{}" }
 
@@ -552,6 +674,7 @@ object Books {
                 last = ms
                 if (!playing) continue
                 val at = note(t)
+                lineUp(t)
                 if (++n % 3 == 0) send(t, at)
             }
         }
@@ -583,7 +706,7 @@ object Books {
         val k = key ?: return null
         val t = if (session != null || syncJob?.isActive == true) time() else null
         val l = Leaving(session, k, t, if (t != null) note(t) else 0, owed)
-        session = null; now = null; owed = 0.0
+        session = null; now = null; owed = 0.0; next = null; alone = null; lastLook = 0
         syncJob?.cancel(); syncJob = null
         return l
     }

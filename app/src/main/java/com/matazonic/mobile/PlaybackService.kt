@@ -42,7 +42,14 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import androidx.media3.session.CommandButton
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.SettableFuture
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import java.io.File
@@ -179,13 +186,14 @@ private class PickSource(private val cached: DataSource?, private val plain: Dat
 
 /** Keeps the music going in the background and runs the notification, lock screen and headphone buttons. */
 @androidx.annotation.OptIn(UnstableApi::class)
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
     companion object {
         /** The running player, for moving the sound to another device and back. */
         var live: PlaybackService? = null
             private set
     }
-    private var session: MediaSession? = null
+    private var session: MediaLibrarySession? = null
+    private val scope = kotlinx.coroutines.MainScope()
     /** Stands in for the phone's own player while casting. */
     private var cast: CastPlayer? = null
     private var link: CastLink? = null
@@ -222,22 +230,99 @@ class PlaybackService : MediaSessionService() {
         exo = build()
         live = this
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).putExtra("player", true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        session = MediaSession.Builder(this, FadingPlayer(exo)).setSessionActivity(open)
+        session = MediaLibrarySession.Builder(this, FadingPlayer(exo), callback).setSessionActivity(open)
             // Notification artwork goes through the same signed-in connection as everything else.
             .setBitmapLoader(androidx.media3.session.CacheBitmapLoader(androidx.media3.datasource.DataSourceBitmapLoader(com.google.common.util.concurrent.MoreExecutors.listeningDecorator(java.util.concurrent.Executors.newSingleThreadExecutor()), DefaultDataSource.Factory(this, OkHttpDataSource.Factory(Subsonic.http)))))
-            .setCallback(object : MediaSession.Callback {
-                // Headphone and car buttons: in a book they skip a little, even when it's all one file.
-                override fun onMediaButtonEvent(s: MediaSession, c: MediaSession.ControllerInfo, intent: Intent): Boolean {
-                    val k = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java) ?: return false
-                    val by = when (k.keyCode) { android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> prefs.skipForward; android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> -prefs.skipBack; else -> return false }
-                    if (!inBook()) return false
-                    if (k.action == android.view.KeyEvent.ACTION_DOWN && k.repeatCount == 0) skipInBook(by)
-                    return true
-                }
-                override fun onAddMediaItems(s: MediaSession, c: MediaSession.ControllerInfo, items: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> =
-                    Futures.immediateFuture(items.map { it.buildUpon().setUri(it.requestMetadata.mediaUri).build() }.toMutableList())
-            }).build()
+            .setCustomLayout(buttons()).build()
         prefs.listen(prefListener)
+    }
+
+    // ---------------------------------------------------------------- cars, headphones and the app itself
+    private val heart = SessionCommand("heart", android.os.Bundle.EMPTY)
+    private val mixUp = SessionCommand("shuffle", android.os.Bundle.EMPTY)
+
+    /** The extra buttons in the car and the notification: a heart and shuffle for music, nothing for books. */
+    private fun buttons(): ImmutableList<CommandButton> {
+        val s = Player.song(deck.currentMediaItem?.mediaId.orEmpty()) ?: return ImmutableList.of()
+        val on = s.loved; val sh = deck.shuffleModeEnabled
+        return ImmutableList.of(
+            CommandButton.Builder(if (on) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED).setSessionCommand(heart).setDisplayName(if (on) "Remove from favourites" else "Add to favourites").build(),
+            CommandButton.Builder(if (sh) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF).setSessionCommand(mixUp).setDisplayName(if (sh) "Shuffle is on" else "Shuffle").build(),
+        )
+    }
+    fun refreshButtons() { session?.setCustomLayout(buttons()) }
+
+    /** Runs something that may need the server, and passes on the answer when it comes. */
+    private fun <T> later(job: suspend () -> T): ListenableFuture<T> {
+        val f = SettableFuture.create<T>()
+        scope.launch { try { f.set(job()) } catch (e: Exception) { android.util.Log.w("Matazonic", "Car", e); f.setException(e) } }
+        return f
+    }
+    /** Only Android itself, Google's car and assistant apps, and this app may look through your library. */
+    private fun mayLook(c: MediaSession.ControllerInfo) = c.isTrusted || c.packageName == packageName || c.packageName.startsWith("com.google.android.") || c.packageName.startsWith("com.android.")
+    private fun Car.Start.ready() = MediaSession.MediaItemsWithStartPosition(items, index, ms).also { deck.shuffleModeEnabled = false; if (bookOf(items[0].mediaId) != null) deck.repeatMode = M3.REPEAT_MODE_OFF }
+    /** The app may not have been opened yet, but plays still need counting and your place still needs keeping. */
+    private fun wake() = Player.connect()
+
+    private val callback = object : MediaLibrarySession.Callback {
+        override fun onConnect(s: MediaSession, c: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
+            MediaSession.ConnectionResult.AcceptedResultBuilder(s).setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().add(heart).add(mixUp).build()).setCustomLayout(buttons()).build()
+
+        override fun onCustomCommand(s: MediaSession, c: MediaSession.ControllerInfo, command: SessionCommand, args: android.os.Bundle): ListenableFuture<SessionResult> {
+            when (command.customAction) {
+                heart.customAction -> Player.song(deck.currentMediaItem?.mediaId.orEmpty())?.let(Player::toggleStar)
+                mixUp.customAction -> { deck.shuffleModeEnabled = !deck.shuffleModeEnabled; refreshButtons() }
+                else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
+        // Headphone and car buttons: in a book they skip a little, even when it's all one file.
+        override fun onMediaButtonEvent(s: MediaSession, c: MediaSession.ControllerInfo, intent: Intent): Boolean {
+            val k = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java) ?: return false
+            val by = when (k.keyCode) { android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> prefs.skipForward; android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> -prefs.skipBack; else -> return false }
+            if (!inBook()) return false
+            if (k.action == android.view.KeyEvent.ACTION_DOWN && k.repeatCount == 0) skipInBook(by)
+            return true
+        }
+
+        override fun onAddMediaItems(s: MediaSession, c: MediaSession.ControllerInfo, items: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> {
+            if (items.none { theirs(it) }) return Futures.immediateFuture(items.map { it.buildUpon().setUri(it.requestMetadata.mediaUri).build() }.toMutableList())
+            wake(); return later { find(items[0]).items.toMutableList() }
+        }
+        /** Something picked in the car, or asked for out loud, rather than sent by the app's own screens. */
+        override fun onSetMediaItems(s: MediaSession, c: MediaSession.ControllerInfo, items: MutableList<MediaItem>, index: Int, ms: Long): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            if (items.isEmpty() || !theirs(items[0])) return super.onSetMediaItems(s, c, items, index, ms)
+            wake(); return later { find(items[0]).ready() }
+        }
+        private fun theirs(i: MediaItem) = i.requestMetadata.mediaUri == null
+        private suspend fun find(i: MediaItem): Car.Start = i.requestMetadata.searchQuery?.let { Car.ask(it) } ?: Car.start(i.mediaId) ?: Car.again() ?: throw SubsonicException("There's nothing to play")
+
+        override fun onPlaybackResumption(s: MediaSession, c: MediaSession.ControllerInfo): ListenableFuture<MediaSession.MediaItemsWithStartPosition> { wake(); return later { (Car.again() ?: throw SubsonicException("Nothing has been played yet")).ready() } }
+
+        override fun onGetLibraryRoot(s: MediaLibrarySession, c: MediaSession.ControllerInfo, p: LibraryParams?): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(if (mayLook(c)) LibraryResult.ofItem(Car.root(), p) else LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+
+        override fun onGetItem(s: MediaLibrarySession, c: MediaSession.ControllerInfo, id: String): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(if (id == Car.ROOT && mayLook(c)) LibraryResult.ofItem(Car.root(), null) else LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED))
+
+        override fun onGetChildren(s: MediaLibrarySession, c: MediaSession.ControllerInfo, id: String, page: Int, size: Int, p: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            if (!mayLook(c)) return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+            if (c.packageName != packageName) wake()
+            return later { try { LibraryResult.ofItemList(cut(Car.children(id), page, size), p) } catch (e: Exception) { android.util.Log.w("Matazonic", "Car: $id", e); LibraryResult.ofError(SessionError.ERROR_IO) } }
+        }
+        private fun cut(l: List<MediaItem>, page: Int, size: Int) = ImmutableList.copyOf(l.drop((page.toLong() * size).coerceAtMost(l.size.toLong()).toInt()).take(size))
+
+        override fun onSearch(s: MediaLibrarySession, c: MediaSession.ControllerInfo, q: String, p: LibraryParams?): ListenableFuture<LibraryResult<Void>> {
+            if (!mayLook(c)) return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+            scope.launch { val l = runCatching { Car.find(q) }.getOrDefault(emptyList()); hits = q to l; s.notifySearchResultChanged(c, q, l.size, p) }
+            return Futures.immediateFuture(LibraryResult.ofVoid())
+        }
+        private var hits = "" to emptyList<MediaItem>()
+        override fun onGetSearchResult(s: MediaLibrarySession, c: MediaSession.ControllerInfo, q: String, page: Int, size: Int, p: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            if (!mayLook(c)) return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+            return later { LibraryResult.ofItemList(cut(if (hits.first == q) hits.second else runCatching { Car.find(q) }.getOrDefault(emptyList()), page, size), p) }
+        }
     }
 
     private fun build(): ExoPlayer {
@@ -265,7 +350,8 @@ class PlaybackService : MediaSessionService() {
             .setSeekBackIncrementMs(prefs.skipBack * 1000L).setSeekForwardIncrementMs(prefs.skipForward * 1000L)
             .build()
         p.addListener(object : M3.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = applyItem()
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { applyItem(); refreshButtons() }
+            override fun onShuffleModeEnabledChanged(on: Boolean) = refreshButtons()
             override fun onPlayerError(e: androidx.media3.common.PlaybackException) = recover(p, e)
             override fun onPlaybackStateChanged(state: Int) { if (state == M3.STATE_READY) Sound.recovering = false }
             override fun onIsPlayingChanged(isPlaying: Boolean) { applyVolume(); if (isPlaying) { handler.removeCallbacks(tick); handler.post(tick) } }
@@ -307,9 +393,11 @@ class PlaybackService : MediaSessionService() {
         // In the order it's really playing, so a shuffled queue carries on the same.
         val tl = from.currentTimeline
         val order = if (from === exo && from.shuffleModeEnabled) generateSequence(tl.getFirstWindowIndex(true).takeIf { it != C.INDEX_UNSET }) { i -> tl.getNextWindowIndex(i, M3.REPEAT_MODE_OFF, true).takeIf { it != C.INDEX_UNSET } }.toList() else (0 until from.mediaItemCount).toList()
-        val items = cast?.items() ?: order.map(from::getMediaItemAt)
+        val book = bookOf(from.currentMediaItem?.mediaId)
+        val items = cast?.items() ?: order.map(from::getMediaItemAt).filter { bookOf(it.mediaId) == book }
         if (items.isEmpty()) return
-        val index = cast?.where()?.first ?: order.indexOf(from.currentMediaItemIndex).coerceAtLeast(0)
+        Books.dropNext()
+        val index = cast?.where()?.first ?: order.indexOf(from.currentMediaItemIndex).coerceIn(0, items.lastIndex)
         val pos = cast?.where()?.second ?: if (inBook()) from.currentPosition else Player.position
         val play = from.playWhenReady; val repeat = from.repeatMode
         val to: CastLink = if (d.tv) TvLink(d) else {
@@ -419,9 +507,13 @@ class PlaybackService : MediaSessionService() {
         handler.postDelayed({ if (exo === p && p.playerError != null) p.prepare() }, 1000L * tries)
     }
     private fun inBook() = deck.currentMediaItem?.mediaId?.startsWith("abs:") == true
+    private fun thisBook(p: M3): List<Int> { val id = bookOf(p.currentMediaItem?.mediaId); return (0 until p.mediaItemCount).filter { bookOf(p.getMediaItemAt(it).mediaId) == id } }
     private fun skipInBook(seconds: Int) {
-        val starts = (0 until deck.mediaItemCount).map { deck.getMediaItemAt(it).mediaMetadata.extras?.getDouble("start") ?: 0.0 }
-        val (i, ms) = bookTarget(starts, deck.currentMediaItemIndex, deck.currentPosition, seconds)
+        // The next book in a series may be queued behind this one, so only this book's files count.
+        val mine = thisBook(deck); val first = mine.first()
+        val starts = mine.map { deck.getMediaItemAt(it).mediaMetadata.extras?.getDouble("start") ?: 0.0 }
+        val (at, ms) = bookTarget(starts, deck.currentMediaItemIndex - first, deck.currentPosition, seconds)
+        val i = first + at
         // Never past the end of the file that's open, so one press can't finish the book.
         val end = deck.duration
         deck.seekTo(i, if (i == deck.currentMediaItemIndex && end > 0) ms.coerceAtMost((end - 1000).coerceAtLeast(0)) else ms)
@@ -462,7 +554,7 @@ class PlaybackService : MediaSessionService() {
         }.onFailure { Sound.usb = "Bit-perfect mode isn't available here" }
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = session?.player
@@ -471,7 +563,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         prefs.unlisten(prefListener)
-        letGo(tellThem = false); live = null
+        letGo(tellThem = false); live = null; scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         handler.removeCallbacksAndMessages(null)
         session?.release(); exo.release()
         session = null

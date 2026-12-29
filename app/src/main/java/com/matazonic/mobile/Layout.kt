@@ -28,6 +28,8 @@ enum class Kind(val label: String, val needs: Need = Need.None, val row: Boolean
     Downloads("Downloads"),
     TopSongs("Top 5 songs", tile = false),
     TopAlbums("Top 5 albums", tile = false),
+    Forgotten("Forgotten music"),
+    MusicYear("Your year in music", tile = false),
 
     BookContinue("Carry on listening", tile = false, books = true),
     BookShortcuts("Shortcuts", tile = false, books = true),
@@ -87,7 +89,7 @@ object Layout {
     /** Width of the covers in the sideways rows. */
     val coverDp: Int get() = when (cover) { "small" -> 104; "large" -> 172; else -> 132 }
 
-    fun musicDefault() = listOf(Kind.Shortcuts, Kind.Mixes, Kind.Newest, Kind.Recent, Kind.Frequent, Kind.Random, Kind.TopSongs, Kind.TopAlbums).map { RowSpec(it.name, Source(it)) } +
+    fun musicDefault() = listOf(Kind.Shortcuts, Kind.MusicYear, Kind.Mixes, Kind.Newest, Kind.Recent, Kind.Frequent, Kind.Random, Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten).map { RowSpec(it.name, Source(it)) } +
         listOf(Kind.FavAlbums, Kind.Playlists).map { RowSpec(it.name, Source(it), on = false) }
 
     fun booksDefault() = listOf(Kind.BookContinue, Kind.BookShortcuts, Kind.BookStats, Kind.BookGoing, Kind.BookNewest, Kind.BookPopular).map { RowSpec(it.name, Source(it)) } +
@@ -103,15 +105,17 @@ object Layout {
         val p = Session.prefs
         music = decode(p.musicRows)?.let { mine ->
             // A home screen arranged before these existed gets them once, at the bottom. Removing them afterwards sticks.
-            if (p.layoutVersion >= 3) mine
-            else (mine + listOf(Kind.TopSongs, Kind.TopAlbums).filter { k -> mine.none { it.source.kind == k } }.map { RowSpec(it.name, Source(it)) }).also { p.musicRows = encode(it) }
+            if (p.layoutVersion >= 5) return@let mine
+            val year = if (mine.any { it.source.kind == Kind.MusicYear }) mine else mine.toMutableList().apply { add(indexOfFirst { it.source.kind == Kind.Shortcuts } + 1, RowSpec(Kind.MusicYear.name, Source(Kind.MusicYear))) }
+            if (p.layoutVersion >= 4) year.also { p.musicRows = encode(it) }
+            else (year + (if (p.layoutVersion >= 3) listOf(Kind.Forgotten) else listOf(Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten)).filter { k -> mine.none { it.source.kind == k } }.map { RowSpec(it.name, Source(it)) }).also { p.musicRows = encode(it) }
         } ?: musicDefault()
         books = decode(p.bookRows)?.let { mine ->
             // A layout saved before this row existed gets it once, under the shortcuts. Removing it afterwards sticks.
             if (p.layoutVersion >= 1 || mine.any { it.source.kind == Kind.BookStats }) mine
             else mine.toMutableList().apply { add(indexOfFirst { it.source.kind == Kind.BookShortcuts } + 1, RowSpec(Kind.BookStats.name, Source(Kind.BookStats))) }.also { p.bookRows = encode(it) }
         }?.let { mine -> if (p.layoutVersion >= 2) mine else withPopular(mine).also { p.bookRows = encode(it) } } ?: booksDefault()
-        p.layoutVersion = 3
+        p.layoutVersion = 5
         tiles = runCatching { JSONArray(p.shortcuts).objects().mapNotNull(Source::of) }.getOrNull()?.takeIf { it.isNotEmpty() }
         recentTiles = p.shortcutsShow == "recent"
         chips = p.libraryChips; tileCount = p.shortcutCount; cover = p.coverSize; columns = p.gridColumns; bookColumns = p.bookColumns; tabNames = p.tabNames
@@ -157,6 +161,8 @@ suspend fun albumsFor(s: Source, music: Music, size: Int = 20): List<Album> = wh
 fun Nav.open(s: Source, title: String = s.title) {
     when (s.kind) {
         Kind.Favourites -> go(Page.Favourites)
+        Kind.Forgotten -> go(Page.Forgotten)
+        Kind.MusicYear -> musicReview = reviewYear()
         Kind.Newest -> go(Page.Albums(title, "newest"))
         Kind.Recent -> go(Page.Albums(title, "recent"))
         Kind.Frequent, Kind.TopAlbums -> go(Page.Albums(title, "frequent"))
@@ -178,6 +184,7 @@ fun Nav.open(s: Source, title: String = s.title) {
 
 fun tileArt(s: Source): Any = when (s.kind) {
     Kind.Favourites -> R.drawable.mix_rock
+    Kind.Forgotten -> R.drawable.mix_jazz
     Kind.Shuffle -> R.drawable.mix_disco
     Kind.Frequent -> R.drawable.mix_nownum
     Kind.Playlists, Kind.Playlist -> R.drawable.mix_indie

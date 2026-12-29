@@ -1,11 +1,36 @@
 package com.matazonic.mobile
 
+import org.junit.Assert.assertNull
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LogicTest {
+    @Test fun nextBookInASeries() {
+        fun b(i: Int, t: String, n: String) = Book("$i", t, "A", false, number = n)
+        val all = listOf(b(1, "Red Rising", "1"), b(2, "Golden Son", "2"), b(3, "Golden Son (Dramatised)", "2"), b(4, "Morning Star", "3"), b(5, "Iron Gold", "4"))
+        assertEquals("2", nextAfter(all, "1", emptySet())?.id); assertEquals("5", nextAfter(all, "2", setOf("4"))?.id); assertEquals("4", nextAfter(all, "2", emptySet())?.id)
+        assertEquals(null, nextAfter(all, "5", emptySet())); assertEquals(null, nextAfter(all, "9", emptySet()))
+        assertEquals("li-1", bookOf("abs:li-1:0")); assertEquals(null, bookOf("s1")); assertEquals(null, bookOf(null))
+    }
+    @Test fun recordsOnTheRightShelf() {
+        assertEquals(Shelf.Albums, shelfOf(listOf("Album"))); assertEquals(Shelf.Live, shelfOf(listOf("Album", "Live"))); assertEquals(Shelf.EPs, shelfOf(listOf("EP"))); assertEquals(Shelf.Compilations, shelfOf(emptyList(), true)); assertEquals(Shelf.Albums, shelfOf(emptyList()))
+        val me = Artist("a1", "Dave", null, 0); fun al(id: String, by: String) = Album("x", "X", by, null, 0, "", "", 0, 0, id)
+        assertEquals(Shelf.Appears, shelfOf(al("va", "Various Artists"), me)); assertEquals(Shelf.Albums, shelfOf(al("a9", "Dave & Fredo"), me)); assertEquals(Shelf.Appears, shelfOf(al("a9", "Davey"), me))
+        assertEquals(Encyclopedia.plainTitle("The Black Album (Deluxe Edition)"), Encyclopedia.plainTitle("Black Album"))
+    }
+    @Test fun waveShapes() {
+        val w = Waves.shape(FloatArray(Waves.PARTS) { if (it < 80) 0.05f else 0.2f })!!
+        assertEquals(1f, w[100], 0.001f); assertTrue(w[10] in 0.05f..0.3f); assertEquals(null, Waves.shape(FloatArray(Waves.PARTS)))
+        assertEquals(40, Waves.fit(w, 40).size); assertEquals(1f, Waves.fit(w, 40)[39], 0.001f); assertEquals(Waves.PARTS, Waves.fit(w, 500).size)
+    }
+    @Test fun howLongAgo() {
+        val now = java.time.Instant.parse("2026-12-29T12:00:00Z")
+        assertEquals(28, daysSince("2026-12-01T10:00:00.123+00:00", now)); assertEquals(null, daysSince("", now)); assertEquals(null, daysSince("0001-01-01T00:00:00Z", now))
+        assertEquals(listOf("a day ago", "4 weeks ago", "3 months ago", "a year ago", "2 years ago"), listOf(1, 28, 100, 400, 800).map(::ago))
+    }
     @Test fun versions() {
         assertTrue(isNewer("v0.2.0", "0.1.9")); assertTrue(isNewer("0.10.0", "0.9.0"))
         assertFalse(isNewer("0.1.0", "0.1.0")); assertFalse(isNewer("v0.1", "0.1.0"))
@@ -169,4 +194,27 @@ class LogicTest {
         assertEquals(listOf("al:tv", "al:a", "s:2", "al:old"), m.map { it.id })
     }
     @Test fun token() = assertEquals("26719a1196d2a940705a59634eb18eab", subsonicToken("sesame", "c19b2d"))
+
+    private fun sized(id: String, seconds: Int, rate: Int = 1000, suffix: String = "flac") = Song(id, id, "", "", null, seconds, 1, suffix = suffix, bitRate = rate)
+    @Test fun downloadsFitTheSpace() {
+        assertEquals(25_000_000L, sizeOf(sized("a", 200), 0)); assertEquals(6_400_000L, sizeOf(sized("a", 200), 256)); assertEquals(3_200_000L, sizeOf(sized("a", 200, 128, "mp3"), 256))
+        // The second is too big for what's left, but the third still fits.
+        assertEquals(listOf("a", "c"), fitting(listOf(sized("a", 200), sized("b", 400), sized("c", 100)), 40_000_000, 0).map { it.id })
+        assertTrue(fitting(listOf(sized("a", 200)), -5, 0).isEmpty())
+    }
+    @Test fun aYearOfMusic() {
+        fun s(id: String, artist: String, album: String, n: Int, on: String, genre: String = "Rock", year: Int = 1995) = SongStat(Song(id, "Song $id", artist, album, "al-$album", 240, 1, year = year, albumId = album, artistId = artist, genre = genre), n, on)
+        val all = listOf(s("1", "A", "x", 30, "2026-05-01T10:00:00Z"), s("2", "A", "x", 10, "2026-12-01T10:00:00Z"), s("3", "B", "y", 25, "2026-02-01T10:00:00Z", "Pop", 2005), s("4", "C", "z", 99, "2025-12-31T23:00:00Z"))
+        val r = musicYear(2026, all, null)
+        assertEquals(65, r.plays); assertEquals(listOf("1", "3", "2"), r.songs.map { it.song.id }); assertEquals(listOf("A" to 40, "B" to 25), r.artists.map { it.name to it.plays }); assertEquals("ar-A", r.artists[0].art)
+        assertEquals("Rock" to 40, r.genres[0]); assertEquals(1990, r.decade); assertFalse(r.exact); assertFalse(r.empty); assertEquals(65 * 240.0, r.seconds, 0.1)
+        // With last year's totals known, only this year's plays count.
+        val e = musicYear(2026, all, mapOf("1" to 28, "3" to 25)); assertEquals(listOf("2", "1"), e.songs.map { it.song.id }); assertEquals(2, e.songs[1].playCount); assertTrue(e.exact)
+        assertTrue(musicYear(2026, emptyList(), null).empty)
+    }
+    @Test fun carryOnOnlyWhenItsWorthIt() {
+        val now = java.time.Instant.parse("2026-12-29T20:20:00Z"); fun q(by: String, on: String = "2026-12-29T20:00:00.05Z", pos: Long = 60_000) = SharedQueue(listOf(sized("a", 200), sized("b", 200)), 1, pos, by, on)
+        assertTrue(Handoff.worthIt(q("Matazonic"), "a", 0, "", now)); assertFalse(Handoff.worthIt(q(Handoff.ME), "a", 0, "", now)); assertFalse(Handoff.worthIt(q("Matazonic"), "b", 55_000, "", now))
+        assertTrue(Handoff.worthIt(q("Matazonic"), "b", 5_000, "", now)); assertFalse(Handoff.worthIt(q("Matazonic"), "a", 0, "2026-12-29T20:00:00.05Z", now)); assertFalse(Handoff.worthIt(q("Matazonic", "2026-11-29T20:00:00Z"), "a", 0, "", now))
+    }
 }

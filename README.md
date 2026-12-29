@@ -26,9 +26,19 @@ These use made-up albums and accounts.
 - **Your top 5**: your most played songs and albums, at the bottom of the music home screen
 - **Music**: library picker, genre mixes, recently added and played, playlists, favourites, search, artist and song mixes, queue, synced lyrics
 - **Import playlists**: paste or share a public playlist link from Spotify, YouTube Music, Deezer, Apple Music or TIDAL, or choose a CSV, TSV, M3U, XSPF or text file, and make the same playlist from your own songs, with its picture (Navidrome 0.61 or newer)
+- **Android Auto**: your music, playlists and audiobooks on the car screen, with voice requests (see [In the car](#in-the-car))
+- **Smart playlists** that fill themselves from rules you choose, such as favourites you haven't played for 6 months. Navidrome keeps them, so they show up on all your devices (Navidrome 0.61 or newer)
+- **Smart downloads**: keeps favourites, chosen playlists, your most played songs, new albums and the books you're listening to on the phone by itself, within the space you allow
+- **Carry on from the TV**: start something on Matazonic for TV and pick it up on the phone, or the other way round
+- **Your year in music**: top songs, artists and albums, to share, play or save as a playlist
 - **Quality badges**: a gold sunset on 24-bit albums at 96 kHz and up, silver on other 24-bit ones, and a neon one in the player for 16-bit lossless
 - **Downloads**: keep songs, albums and playlists on the phone, sorted by album, in original quality or smaller, with an offline mode
 - **Audiobooks and podcasts**: downloads for offline listening, chapters, speed, 30-second skips, bookmarks, series, listening stats, a yearly review to share, and your place kept on the phone and in sync with the server
+- **Series listen**: switch it on for a series and the next book starts by itself when one ends, skipping any you've finished
+- **Artist pages**: biography, albums, EPs, singles and live records in their own sections, popular songs, similar artists, and a full discography with a tick on what you have
+- **Radio and forgotten music**: a radio from any song, album or artist, and a row of old favourites you haven't played for a while
+- **Waveform seek bar and moving artwork** in the player, both optional
+- **Home screen widget**: what's playing, its buttons, and the book you're part-way through
 - **Your audiobook library your way**: order by title, author, date added, release or length, with 2 to 5 covers across, and each series behind one cover if you like
 - **A to Z down the side** of All books, Series and Authors, to get to a name quickly
 - **Your own layout**: reorder, hide and rename home rows, show what you played last or choose your own shortcuts, and add rows for an artist, genre, decade, library, playlist, author or series
@@ -38,7 +48,7 @@ These use made-up albums and accounts.
 - **Themes**: Retro, Dark, Light, Cool, Warm, Glass, Suzi Mode, Spoti, Applify, Bhoys, Xmas, Loot Run, Red Dawn and Thorns & Stars, or your own picture, with your own main colour
 - **Updates itself** from this page, if you let it
 
-Not there yet: Chromecast and Android Auto.
+Not there yet: Chromecast.
 
 ## Install
 
@@ -54,9 +64,18 @@ SHA-256: 3B:E8:96:89:38:3D:E6:65:70:E8:77:4C:06:87:B1:45:73:0B:54:28:F4:C2:38:F4
 
 Check it yourself with `apksigner verify --print-certs Matazonic-Mobile.apk`.
 
+## In the car
+
+Android Auto hides apps that didn't come from the Play Store until you allow them, once:
+
+1. On the phone, open Settings and search for **Android Auto**.
+2. Scroll down to **Version** and tap it, then tap **Version and permission info** ten times, and agree to developer settings.
+3. Open the ⋮ menu, choose **Developer settings** and tick **Unknown sources**.
+4. Unplug the car and connect again. If Matazonic isn't there, look under **Customise launcher** in the Android Auto settings.
+
 ## Privacy
 
-For star ratings, your audiobook server looks books up on Audible; you can switch that off in Settings > Playback. The app itself talks only to the servers you enter, and to `api.github.com` and GitHub's downloads for updates. The popular books on the audiobook home screen come from Apple's public chart (`rss.marketingtools.apple.com`), with covers from Apple too; nothing about you or your library is sent, and you can remove that row in Settings. If you import a playlist from a link, the app opens that playlist's public page on the service it came from, without signing in; matching happens between your phone and your own server. When you open the cast menu it also looks for TVs and speakers on your own Wi-Fi. Your Navidrome login is stored in the app's private storage and is not backed up. For Audiobookshelf only sign-in tokens are kept, never the password.
+For star ratings, your audiobook server looks books up on Audible; you can switch that off in Settings > Playback. The app itself talks only to the servers you enter, and to `api.github.com` and GitHub's downloads for updates. The popular books on the audiobook home screen come from Apple's public chart (`rss.marketingtools.apple.com`), with covers from Apple too; nothing about you or your library is sent, and you can remove that row in Settings. If you import a playlist from a link, the app opens that playlist's public page on the service it came from, without signing in; matching happens between your phone and your own server. If you ask for an artist's full discography, or for a biography your server doesn't have, the app looks them up on MusicBrainz, the Cover Art Archive, Wikidata and Wikipedia; only the artist, and an album of theirs to be sure it's the right one, is sent. The car is given song names and cover pictures by the app itself, never your server's address or login. What you're playing is left on your own Navidrome server so your other devices can carry on with it; you can switch that off in Settings > Playback. When you open the cast menu it also looks for TVs and speakers on your own Wi-Fi. Your Navidrome login is stored in the app's private storage and is not backed up. For Audiobookshelf only sign-in tokens are kept, never the password.
 
 Plain `http` addresses are allowed for servers on your own network. Use `https` for anything reached over the internet.
 

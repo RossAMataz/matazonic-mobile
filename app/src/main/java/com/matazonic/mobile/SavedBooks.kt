@@ -105,7 +105,7 @@ object SavedBooks {
     fun cover(id: String): String? = all.values.firstOrNull { it.id == id && it.done }?.let { File(folder(it.key), "cover.jpg") }?.takeIf { it.exists() }?.let { Uri.fromFile(it).toString() }
     fun size(): Long = dir.walk().filter { it.isFile }.sumOf { it.length() }
 
-    fun add(id: String, episodeId: String?, title: String) {
+    fun add(id: String, episodeId: String?, title: String, quiet: Boolean = false) {
         val key = placeKey(id, episodeId)
         if (key in all || key in asking) return
         asking[key] = true
@@ -115,12 +115,13 @@ object SavedBooks {
                 val room = Session.app.filesDir.usableSpace - 200_000_000L
                 if (b.size > room) throw SubsonicException("There isn't enough space for $title. It needs ${bytes(b.size)}.")
                 all[key] = b; save(); start()
-                Player.toast = if (Session.prefs.downloadOnWifiOnly && Session.metered()) "$title will download on Wi-Fi" else "Downloading $title"
-            } finally { asking.remove(key) }
+                if (!quiet) Player.toast = if (Session.prefs.downloadOnWifiOnly && Session.metered()) "$title will download on Wi-Fi" else "Downloading $title"
+            } catch (e: Exception) { if (!quiet) throw e } finally { asking.remove(key) }
         }
     }
 
-    fun remove(key: String) {
+    fun remove(key: String, byHand: Boolean = true) {
+        if (byHand) Keep.droppedBook(key)
         if (Player.isBook && Books.now?.let { placeKey(it.id, it.episodeId) } == key && get(key) != null) Player.stopAll()
         all.remove(key); progress.remove(key); save()
         folder(key).deleteRecursively()

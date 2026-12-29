@@ -62,6 +62,19 @@ class Prefs(context: Context) {
     var downloadQuality: Int get() = sp.getInt("qDownload", 0); set(v) = put("qDownload", v)
     /** Download a song when you add it to your favourites. */
     var downloadFavourites: Boolean get() = sp.getBoolean("dlFav", false); set(v) = put("dlFav", v)
+    // Smart downloads: what to keep on the phone without being asked.
+    var keepFavourites: Boolean get() = sp.getBoolean("keepFav", false); set(v) = put("keepFav", v)
+    var keepTop: Int get() = sp.getInt("keepTop", 0); set(v) = put("keepTop", v)
+    /** Newest albums. */
+    var keepNew: Int get() = sp.getInt("keepNew", 0); set(v) = put("keepNew", v)
+    /** Playlists, by id, with their names. */
+    var keepLists: Map<String, String>
+        get() = runCatching { JSONObject(str("keepLists", "{}")).let { o -> o.keys().asSequence().associateWith(o::getString) } }.getOrDefault(emptyMap())
+        set(v) = put("keepLists", JSONObject(v).toString())
+    var keepBooks: Boolean get() = sp.getBoolean("keepBooks", false); set(v) = put("keepBooks", v)
+    /** The most music it may keep, in MB. 0 = as much as fits. */
+    var keepMb: Int get() = sp.getInt("keepMb", 5000); set(v) = put("keepMb", v)
+    var keepAt: Long get() = sp.getLong("keepAt", 0); set(v) = sp.edit().putLong("keepAt", v).apply()
     /** Streamed songs kept for next time, in MB. 0 = off. */
     var streamCacheMb: Int get() = sp.getInt("streamCache", 1000); set(v) = put("streamCache", v)
     var artCacheMb: Int get() = sp.getInt("artCache", 250); set(v) = put("artCache", v)
@@ -113,6 +126,10 @@ class Prefs(context: Context) {
     var tapAction: String get() = str("tap", "list"); set(v) = put("tap", v)
     var autoplay: Boolean get() = sp.getBoolean("autoplay", true); set(v) = put("autoplay", v)
     var restoreQueue: Boolean get() = sp.getBoolean("restore", true); set(v) = put("restore", v)
+    /** Share the queue with your other devices through the server. */
+    var handoff: Boolean get() = sp.getBoolean("handoff", true); set(v) = put("handoff", v)
+    /** The last queue from elsewhere you said no to. */
+    var handoffNo: String get() = str("handoffNo"); set(v) = put("handoffNo", v)
     var scrobble: Boolean get() = sp.getBoolean("scrobble", true); set(v) = put("scrobble", v)
     var swipeArt: Boolean get() = sp.getBoolean("swipeArt", true); set(v) = put("swipeArt", v)
     var keepScreenOn: Boolean get() = sp.getBoolean("screenOn", false); set(v) = put("screenOn", v)
@@ -124,6 +141,12 @@ class Prefs(context: Context) {
     var bookRewind: Int get() = sp.getInt("rewind", 10); set(v) = put("rewind", v)
     /** Look up star ratings on Audible, through the audiobook server. */
     var bookRatings: Boolean get() = sp.getBoolean("ratings", true); set(v) = put("ratings", v)
+    /** The series that carry on into their next book by themselves. */
+    var seriesListen: Set<String> get() = str("seriesListen").split('\n').filter { it.isNotBlank() }.toSet(); set(v) = put("seriesListen", v.joinToString("\n"))
+    /** Waveforms in the player: "off", "wifi" or "always". Downloaded songs never need a connection for theirs. */
+    var waveform: String get() = str("waveform", "wifi"); set(v) = put("waveform", v)
+    /** Moving artwork in the player: "off", "gentle" or "lively". */
+    var artMotion: String get() = str("artMotion", "gentle"); set(v) = put("artMotion", v)
     var wholeBookBar: Boolean get() = sp.getBoolean("wholeBook", false); set(v) = put("wholeBook", v)
 
     var authorsBySurname: Boolean get() = sp.getBoolean("authorsSurname", false); set(v) = put("authorsSurname", v)
@@ -199,10 +222,10 @@ class Prefs(context: Context) {
     fun listen(l: SharedPreferences.OnSharedPreferenceChangeListener) = sp.registerOnSharedPreferenceChangeListener(l)
     fun unlisten(l: SharedPreferences.OnSharedPreferenceChangeListener) = sp.unregisterOnSharedPreferenceChangeListener(l)
 
-    fun signOut() = sp.edit().remove("password").remove("user").remove("absToken").remove("absRefresh").remove("absUser").remove("libraries").remove("queue").remove("book").remove("bookPlaces").remove("lastBook").remove("recents").remove("away").apply()
+    fun signOut() = sp.edit().remove("password").remove("user").remove("absToken").remove("absRefresh").remove("absUser").remove("libraries").remove("queue").remove("book").remove("bookPlaces").remove("lastBook").remove("recents").remove("away").remove("handoffNo").remove("keepAt").apply()
 
     private companion object {
-        val personal = setOf("server", "away", "user", "password", "absServer", "absUser", "absToken", "absRefresh", "salt", "queue", "book", "bookPlaces", "lastBook", "problem", "castTvs", "recents", "libraries", "picture", "askedNotify", "offline")
+        val personal = setOf("server", "away", "user", "password", "absServer", "absUser", "absToken", "absRefresh", "salt", "queue", "book", "bookPlaces", "lastBook", "problem", "castTvs", "recents", "libraries", "picture", "askedNotify", "offline", "seriesListen", "keepLists", "keepAt", "handoffNo")
     }
 }
 

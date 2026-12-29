@@ -60,9 +60,12 @@ fun StatsRow(nav: Nav) {
     val y = reviewYear()
     Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         StatTile("My stats", "Time, streaks and books", Modifier.weight(1f).background(PanelC.half())) { nav.go(Page.BookStats) }
-        StatTile("My $y in books", "Your yearly review", Modifier.weight(1f).background(Brush.linearGradient(listOf(Accent.copy(alpha = 0.55f), Accent2.copy(alpha = 0.35f))))) { nav.review = y }
+        ReviewTile("My $y in books", "Your yearly review", Modifier.weight(1f)) { nav.review = y }
     }
 }
+
+@Composable
+internal fun ReviewTile(t: String, sub: String, modifier: Modifier, onClick: () -> Unit) = StatTile(t, sub, modifier.background(Brush.linearGradient(listOf(Accent.copy(alpha = 0.55f), Accent2.copy(alpha = 0.35f)))), onClick)
 
 @Composable
 private fun StatTile(t: String, sub: String, modifier: Modifier, onClick: () -> Unit) = Column(
@@ -133,29 +136,41 @@ private fun Bars(under: List<String>, values: List<Double>, names: List<String> 
 
 // ---------------------------------------------------------------- the yearly review
 
-private class Card(val name: String, val body: @Composable ColumnScope.() -> Unit)
+internal class ReviewCard(val name: String, val body: @Composable ColumnScope.() -> Unit)
 
 /** Full screen, one thing at a time: tap the right side to go on, the left to go back. */
 @Composable
-fun YearReviewScreen(year: Int, close: () -> Unit) {
-    BackHandler { close() }
-    Box(Modifier.fillMaxSize().background(Look.solid)) {
-        Backdrop(Modifier.fillMaxSize())
-        Column(Modifier.fillMaxSize().systemBarsPadding()) {
-            val l = load("b-year:$year:${Session.booksVersion}") { Books.year(year) }
-            if (l.value == null) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { IcoBtn(Ic.close, "Close") { close() } }; if (l.error == null) Txt("Looking back over $year…", 16.sp, 700, modifier = Modifier.fillMaxWidth().padding(top = 60.dp), align = TextAlign.Center) }
-            Loaded(l) { r -> Review(r, close) }
+fun YearReviewScreen(year: Int, close: () -> Unit) = ReviewPage(year, close, "b-year:$year:${Session.booksVersion}", { Books.year(year) }) { r -> Review(remember(r) { cards(r) }, "My $year in books", close) }
+
+@Composable
+fun MusicYearScreen(year: Int, close: () -> Unit) = ReviewPage(year, close, "m-year:$year", { Years.of(Session.api!!, year) }) { r ->
+    Review(remember(r) { musicCards(r) }, "My $year in music", close) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigButton("Play top 50", Modifier.weight(1f), Ic.play, primary = false) { Player.play(r.songs.take(50).map { it.song }); close() }
+            BigButton("Save as list", Modifier.weight(1f), Ic.plus, primary = false) { Background.run("Saved in your playlists") { saveYear(r) } }
         }
     }
 }
 
 @Composable
-private fun Review(r: YearReview, close: () -> Unit) {
+private fun <T> ReviewPage(year: Int, close: () -> Unit, key: String, get: suspend () -> T, content: @Composable (T) -> Unit) {
+    BackHandler { close() }
+    Box(Modifier.fillMaxSize().background(Look.solid)) {
+        Backdrop(Modifier.fillMaxSize())
+        Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            val l = load(key, get)
+            if (l.value == null) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { IcoBtn(Ic.close, "Close") { close() } }; if (l.error == null) Txt("Looking back over $year…", 16.sp, 700, modifier = Modifier.fillMaxWidth().padding(top = 60.dp), align = TextAlign.Center) }
+            Loaded(l) { content(it) }
+        }
+    }
+}
+
+@Composable
+private fun Review(cards: List<ReviewCard>, name: String, close: () -> Unit, extra: @Composable () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val layer = rememberGraphicsLayer()
-    val cards = remember(r) { cards(r) }
-    var at by remember(r) { mutableIntStateOf(0) }
+    var at by remember(cards) { mutableIntStateOf(0) }
     val last = at == cards.lastIndex
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -171,19 +186,20 @@ private fun Review(r: YearReview, close: () -> Unit) {
                 }
             }
         }
+        if (last && cards.size > 1) extra()
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (at > 0) BigButton("Back", Modifier.weight(1f), primary = false) { at-- }
             if (!last) BigButton("Next", Modifier.weight(1f)) { at++ }
-            else if (cards.size > 1) BigButton("Share", Modifier.weight(1f)) { scope.launch { runCatching { share(ctx, layer.toImageBitmap().asAndroidBitmap(), r.year) }.onFailure { Player.toast = "Couldn't make the picture" } } }
+            else if (cards.size > 1) BigButton("Share", Modifier.weight(1f)) { scope.launch { runCatching { share(ctx, layer.toImageBitmap().asAndroidBitmap(), name) }.onFailure { Player.toast = "Couldn't make the picture" } } }
             else BigButton("Done", Modifier.weight(1f)) { close() }
         }
     }
 }
 
-private suspend fun share(ctx: Context, b: Bitmap, year: Int) {
+private suspend fun share(ctx: Context, b: Bitmap, name: String) {
     val f = withContext(Dispatchers.IO) {
         val soft = if (b.config == Bitmap.Config.HARDWARE) b.copy(Bitmap.Config.ARGB_8888, false) else b
-        File(ctx.cacheDir, "share").apply { mkdirs() }.resolve("My $year in books.png").also { f -> f.outputStream().use { soft.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        File(ctx.cacheDir, "share").apply { mkdirs() }.resolve("$name.png").also { f -> f.outputStream().use { soft.compress(Bitmap.CompressFormat.PNG, 100, it) } }
     }
     val u = FileProvider.getUriForFile(ctx, "${ctx.packageName}.share", f)
     val i = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -192,33 +208,33 @@ private suspend fun share(ctx: Context, b: Bitmap, year: Int) {
 }
 
 /** Only the pages there's something to say on. */
-private fun cards(r: YearReview): List<Card> = buildList {
-    if (r.empty) { add(Card("empty") { Sun(170.dp); Big("Nothing yet for ${r.year}", 28); Small("Listen to a book and your year will start filling up here.") }); return@buildList }
-    add(Card("intro") { Covers(r.covers.take(6)); Small("Matazonic presents"); Big("Your ${r.year}\nin books", 44) })
-    if (r.seconds >= 60) add(Card("time") {
+private fun cards(r: YearReview): List<ReviewCard> = buildList {
+    if (r.empty) { add(ReviewCard("empty") { Sun(170.dp); Big("Nothing yet for ${r.year}", 28); Small("Listen to a book and your year will start filling up here.") }); return@buildList }
+    add(ReviewCard("intro") { Covers(r.covers.take(6).map { Books.cover(it) }); Small("Matazonic presents"); Big("Your ${r.year}\nin books", 44) })
+    if (r.seconds >= 60) add(ReviewCard("time") {
         Sun(170.dp); Small("You listened for"); Big(hours(r.seconds), 46)
         val d = r.seconds / 86400
         if (d >= 1) Small("That's ${"%.1f".format(d).removeSuffix(".0")} full days, start to finish.")
         if (r.daysListened > 1) Small("You pressed play on ${r.daysListened} different days.")
     })
-    if (r.finished.isNotEmpty()) add(Card("finished") {
+    if (r.finished.isNotEmpty()) add(ReviewCard("finished") {
         Small("You finished"); Big(if (r.finished.size == 1) "1 book" else "${r.finished.size} books", 50)
-        Covers(r.finished.map { it.id }.take(12), if (r.finished.size > 6) 72 else 96)
+        Covers(r.finished.map { Books.cover(it.id) }.take(12), if (r.finished.size > 6) 72 else 96)
         if (r.finished.size > 12) Small("…and ${r.finished.size - 12} more")
         else if (r.finished.size <= 3) r.finished.forEach { Small(it.title) }
     })
-    r.longest?.let { b -> if (r.finished.size > 1) add(Card("longest") { Small("Your longest book was"); Spacer(Modifier.height(14.dp)); Cover(Books.cover(b.id, 800), 210.dp, 22.dp); Big(b.title, 28); Small(listOf(b.author, hours(b.seconds)).filter { it.isNotBlank() }.joinToString(" · ")) }) }
-    if (r.authors.isNotEmpty()) add(Card("authors") { Small(if (r.authors.size == 1) "Your author of the year" else "Your top authors"); Ranking(r.authors) })
-    r.narrator?.let { n -> add(Card("narrator") { Sun(170.dp); Small("The voice in your ears"); Big(n.first, 36); Small("${hours(n.second)} of narration") }) }
-    if (r.genres.isNotEmpty()) add(Card("genres") { Small("You were in the mood for"); Ranking(r.genres) })
-    if (r.month != null || r.streak > 1) add(Card("rhythm") {
+    r.longest?.let { b -> if (r.finished.size > 1) add(ReviewCard("longest") { Small("Your longest book was"); Spacer(Modifier.height(14.dp)); Cover(Books.cover(b.id, 800), 210.dp, 22.dp); Big(b.title, 28); Small(listOf(b.author, hours(b.seconds)).filter { it.isNotBlank() }.joinToString(" · ")) }) }
+    if (r.authors.isNotEmpty()) add(ReviewCard("authors") { Small(if (r.authors.size == 1) "Your author of the year" else "Your top authors"); Ranking(r.authors) })
+    r.narrator?.let { n -> add(ReviewCard("narrator") { Sun(170.dp); Small("The voice in your ears"); Big(n.first, 36); Small("${hours(n.second)} of narration") }) }
+    if (r.genres.isNotEmpty()) add(ReviewCard("genres") { Small("You were in the mood for"); Ranking(r.genres) })
+    if (r.month != null || r.streak > 1) add(ReviewCard("rhythm") {
         r.month?.let { (m, t) -> Small("Your biggest month"); Big(java.time.Month.of(m).getDisplayName(DayStyle.FULL, Locale.UK), 42); Small(hours(t)); Spacer(Modifier.height(26.dp)) }
         r.busiest?.let { (d, t) -> Small("Your biggest day was ${d.format(DateTimeFormatter.ofPattern("d MMMM", Locale.UK))}, with ${hours(t)}.") }
         if (r.streak > 1) Small("Your best streak was ${r.streak} days in a row.")
         r.weekday?.let { Small("${it.getDisplayName(DayStyle.FULL, Locale.UK)} was your favourite day to listen.") }
     })
-    add(Card("summary") {
-        Wordmark(24.sp); Big("My ${r.year} in books", 32); Covers(r.covers.take(6), 84); Spacer(Modifier.height(10.dp))
+    add(ReviewCard("summary") {
+        Wordmark(24.sp); Big("My ${r.year} in books", 32); Covers(r.covers.take(6).map { Books.cover(it) }, 84); Spacer(Modifier.height(10.dp))
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(PanelHi.copy(alpha = PanelHi.alpha.coerceAtMost(0.85f))).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Line("Listened", hours(r.seconds)); Line("Finished", if (r.finished.size == 1) "1 book" else "${r.finished.size} books")
             r.authors.firstOrNull()?.let { Line("Top author", it.first) }; r.narrator?.let { Line("Top narrator", it.first) }
@@ -228,16 +244,16 @@ private fun cards(r: YearReview): List<Card> = buildList {
 }
 
 @Composable
-private fun Big(t: String, size: Int) = androidx.compose.material3.Text(
+internal fun Big(t: String, size: Int) = androidx.compose.material3.Text(
     t, Modifier.fillMaxWidth().padding(vertical = 8.dp), textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
     style = TextStyle(brush = Look.palette.wordmark, fontFamily = Audiowide, fontSize = size.sp, lineHeight = (size * 1.2f).sp),
 )
 
 @Composable
-private fun Small(t: String) = Txt(t, 17.sp, 600, lines = 4, align = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+internal fun Small(t: String) = Txt(t, 17.sp, 600, lines = 4, align = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
 
 @Composable
-private fun Line(a: String, b: String) = Row { Txt(a, 15.sp, color = Muted, modifier = Modifier.width(112.dp)); Txt(b, 15.sp, 800, modifier = Modifier.weight(1f), lines = 2) }
+internal fun Line(a: String, b: String) = Row { Txt(a, 15.sp, color = Muted, modifier = Modifier.width(112.dp)); Txt(b, 15.sp, 800, modifier = Modifier.weight(1f), lines = 2) }
 
 @Composable
 private fun Ranking(list: List<Pair<String, Double>>) = Column(Modifier.fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -252,15 +268,15 @@ private fun Ranking(list: List<Pair<String, Double>>) = Column(Modifier.fillMaxW
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Covers(ids: List<String>, size: Int = 96) {
+internal fun Covers(ids: List<String>, size: Int = 96) {
     if (ids.isEmpty()) { Sun(170.dp); return }
     val across = if (ids.size == 4) 2 else 6
-    FlowRow(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = across) { ids.forEach { Cover(Books.cover(it), size.dp, 14.dp) } }
+    FlowRow(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = across) { ids.forEach { Cover(it, size.dp, 14.dp) } }
 }
 
 /** The retrowave sun, in the theme's own colours. */
 @Composable
-private fun Sun(size: Dp) {
+internal fun Sun(size: Dp) {
     val a = Look.palette.accent2; val b = Look.accent
     Canvas(Modifier.padding(bottom = 22.dp).size(size)) {
         val circle = androidx.compose.ui.graphics.Path().apply { addOval(androidx.compose.ui.geometry.Rect(Offset.Zero, this@Canvas.size)) }

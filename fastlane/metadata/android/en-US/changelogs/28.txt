@@ -1,0 +1,7 @@
+New
+- Android Auto, with voice requests
+- Smart playlists that fill themselves, on every device
+- Smart downloads keep your favourites and playlists on the phone
+- Your year in music
+- Carry on from the TV, and the other way round (needs Matazonic for TV 0.13)
+- Heart and shuffle buttons in the notification

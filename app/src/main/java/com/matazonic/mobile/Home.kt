@@ -38,6 +38,7 @@ fun HomeScreen(nav: Nav) {
                 verticalAlignment = Alignment.CenterVertically,
             ) { Txt("Version ${u.version} is ready", 14.sp, 700, modifier = Modifier.weight(1f)); Txt("Update", 14.sp, 800, Hl) }
         }
+        HandoffCard()
         if (nav.books) BooksHome(nav) else MusicHome(nav)
     }
 }
@@ -116,6 +117,15 @@ private fun MusicRow(r: RowSpec, nav: Nav, music: Music, libs: List<Library>, se
             LazyRow(contentPadding = pad, horizontalArrangement = gap) { itemsIndexed(songs.take(30), key = { i, x -> "$i${x.id}" }) { i, x ->
                 CoverCard(music.api.coverUrl(x.coverArt), x.title, x.artist, w, onLong = { menuFor = x }, badge = x.tier.onCovers()) { Player.tap(songs, i) } } }
         }
+        Kind.Forgotten -> {
+            val old = load("row:${s.kind}::$sel") { music.forgotten(20) }.value.orEmpty()
+            if (old.isEmpty()) return
+            val songs = remember(old) { old.map { it.first } }
+            RowHead(r.title) { nav.open(s) }
+            LazyRow(contentPadding = pad, horizontalArrangement = gap) { itemsIndexed(old, key = { i, x -> "$i${x.first.id}" }) { i, (x, why) ->
+                CoverCard(music.api.coverUrl(x.coverArt), x.title, why, w, onLong = { menuFor = x }, badge = x.tier.onCovers()) { Player.tap(songs, i) } } }
+        }
+        Kind.MusicYear -> MusicYearRow(nav)
         Kind.Playlists -> {
             val p = load("playlists") { music.api.playlists() }.value.orEmpty()
             if (p.isEmpty()) return

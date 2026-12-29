@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -134,7 +135,9 @@ fun PlayerScreen(nav: Nav) {
         },
     ) {
         // A soft wash of the artwork's own picture behind everything.
-        AsyncImage(Player.artUri, null, Modifier.fillMaxWidth().fillMaxHeight(0.7f), contentScale = ContentScale.Crop, alpha = 0.28f)
+        val style = Session.prefs.artMotion
+        val t = drift(style != "off" && Player.isPlaying)
+        AsyncImage(Player.artUri, null, Modifier.fillMaxWidth().fillMaxHeight(0.7f).graphicsLayer { val k = if (style == "off") 1f else 1.15f; scaleX = k; scaleY = k; translationX = size.width * 0.06f * kotlin.math.sin(t.floatValue / 6f) }, contentScale = ContentScale.Crop, alpha = 0.28f)
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Look.solid.copy(alpha = 0.35f), 0.62f to Look.solid.copy(alpha = 0.94f), 0.7f to Look.solid)))
         Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 24.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -147,10 +150,11 @@ fun PlayerScreen(nav: Nav) {
             }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 val side = minOf(maxWidth, maxHeight - 24.dp).coerceAtLeast(80.dp)
-                Cover(Player.artUri, side, 24.dp, Modifier.pointerInput(book) {
+                val swipe = Modifier.pointerInput(book) {
                     var total = 0f
                     if (!book && Session.prefs.swipeArt) detectHorizontalDragGestures(onDragStart = { total = 0f }, onDragEnd = { if (total < -120) Player.next() else if (total > 120) Player.previous() }) { _, d -> total += d }
-                })
+                }
+                if (style == "off") Cover(Player.artUri, side, 24.dp, swipe) else MovingCover(Player.artUri, side, 24.dp, t, style, swipe)
                 if (Layout.badges && !book) Player.tier?.let { Box(Modifier.size(side), contentAlignment = Alignment.BottomEnd) { QualityBadge(it, 60.dp, Modifier.padding(end = 14.dp, bottom = 14.dp)) } }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -161,6 +165,12 @@ fun PlayerScreen(nav: Nav) {
                 if (!book) Player.current?.let { s -> IcoBtn(if (s.loved) Ic.heartOn else Ic.heart, if (s.loved) "Remove from favourites" else "Add to favourites", 27.dp, if (s.loved) Accent else Ink) { Player.toggleStar(s) } }
             }
             if (book) BookSeek() else SongSeek()
+            if (book) Books.next?.let { n ->
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(16.dp)).background(Ink.copy(alpha = 0.1f)).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) { Txt("Next in the series", 12.sp, color = Muted); Txt(n.book.title, 14.sp, 700) }
+                    Txt("Stop after this", 13.sp, 700, Hl, Modifier.clip(RoundedCornerShape(12.dp)).clickable { Books.stopAfterThis() }.padding(horizontal = 10.dp, vertical = 12.dp))
+                }
+            }
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 if (book) {
                     IcoBtn(Ic.prev, "Previous chapter", 26.dp) { Books.chapterStep(-1) }
@@ -242,12 +252,12 @@ private fun SkipBtn(i: androidx.compose.ui.graphics.vector.ImageVector, label: S
 }
 
 @Composable
-private fun Seek(value: Float, left: String, right: String, live: (Float) -> Unit, done: (Float) -> Unit) {
+private fun Seek(value: Float, left: String, right: String, wave: FloatArray? = null, live: (Float) -> Unit, done: (Float) -> Unit) {
     var drag by remember { mutableStateOf<Float?>(null) }
     Slider(
-        drag ?: value.coerceIn(0f, 1f), { drag = it; live(it) }, Modifier.fillMaxWidth().padding(top = 8.dp).height(36.dp), onValueChangeFinished = { drag?.let(done); drag = null },
-        thumb = { Box(Modifier.padding(top = 3.dp).size(14.dp).clip(CircleShape).background(Ink)) },
-        track = { s -> Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(Ink.copy(alpha = 0.22f))) { Box(Modifier.fillMaxWidth(s.value).fillMaxHeight().background(Brush.horizontalGradient(listOf(Accent, Accent2)))) } },
+        drag ?: value.coerceIn(0f, 1f), { drag = it; live(it) }, Modifier.fillMaxWidth().padding(top = 8.dp).height(if (wave != null) 56.dp else 36.dp), onValueChangeFinished = { drag?.let(done); drag = null },
+        thumb = { if (wave != null) Box(Modifier.width(3.dp).height(52.dp).clip(RoundedCornerShape(2.dp)).background(Ink)) else Box(Modifier.padding(top = 3.dp).size(14.dp).clip(CircleShape).background(Ink)) },
+        track = { s -> if (wave != null) Box(Modifier.fillMaxWidth().height(44.dp)) { WaveTrack(wave, s.value) } else Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(Ink.copy(alpha = 0.22f))) { Box(Modifier.fillMaxWidth(s.value).fillMaxHeight().background(Brush.horizontalGradient(listOf(Accent, Accent2)))) } },
         colors = SliderDefaults.colors(),
     )
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Txt(left, 12.sp, color = Muted); Txt(right, 12.sp, color = Muted) }
@@ -258,7 +268,9 @@ private fun SongSeek() {
     val d = Player.duration
     var preview by remember { mutableStateOf<Float?>(null) }
     val at = preview?.let { (it * d).toLong() } ?: Player.position
-    Seek(if (d > 0) Player.position / d.toFloat() else 0f, clock(at / 1000.0), clock(d / 1000.0), { preview = it }) { preview = null; if (d > 0) Player.seekTo((it * d).toLong()) }
+    val song = Player.current
+    val wave by produceState(song?.let { Waves.saved(it.id) }.takeIf { Session.prefs.waveform != "off" }, song?.id) { value = null; if (song != null) value = Waves.of(song) }
+    Seek(if (d > 0) Player.position / d.toFloat() else 0f, clock(at / 1000.0), clock(d / 1000.0), wave, { preview = it }) { preview = null; if (d > 0) Player.seekTo((it * d).toLong()) }
 }
 
 /** The bar covers the chapter you're in; the whole book's time left is underneath. */
@@ -270,7 +282,7 @@ private fun BookSeek() {
     val len = (c.end - c.start).coerceAtLeast(1.0)
     var preview by remember { mutableStateOf<Float?>(null) }
     val into = preview?.let { it * len } ?: (t - c.start)
-    Seek(((t - c.start) / len).toFloat(), clock(into), "-" + clock(len - into), { preview = it }) { preview = null; Books.seek(c.start + it * len) }
+    Seek(((t - c.start) / len).toFloat(), clock(into), "-" + clock(len - into), null, { preview = it }) { preview = null; Books.seek(c.start + it * len) }
     Txt("${span((b.duration - t) / Session.prefs.bookSpeed)} left in the book", 12.sp, 600, Hl)
 }
 

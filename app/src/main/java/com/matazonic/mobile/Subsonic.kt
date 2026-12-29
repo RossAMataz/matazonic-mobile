@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
 
 data class Library(val id: String, val name: String)
 
-data class Artist(val id: String, val name: String, val coverArt: String?, val albumCount: Int)
+data class Artist(val id: String, val name: String, val coverArt: String?, val albumCount: Int, val mbid: String = "")
 
 data class Genre(val name: String, val albumCount: Int)
 
@@ -28,13 +28,20 @@ data class SongStat(val song: Song, val playCount: Int, val playDate: String)
 
 data class RadioStation(val id: String, val name: String, val streamUrl: String, val homePage: String)
 
-data class ArtistInfo(val bio: String, val imageUrl: String?)
+data class ArtistInfo(val bio: String, val imageUrl: String?, val similar: List<Artist> = emptyList(), val mbid: String = "")
 
 data class LyricLine(val startMs: Long?, val text: String)
 
 data class SearchResult(val artists: List<Artist>, val albums: List<Album>, val songs: List<Song>)
 
-data class Playlist(val id: String, val name: String, val songCount: Int, val duration: Int, val coverArt: String?, val owner: String)
+data class Playlist(
+    val id: String, val name: String, val songCount: Int, val duration: Int, val coverArt: String?, val owner: String,
+    /** One the server fills by itself from rules, or somebody else's. */
+    val fixed: Boolean = false,
+)
+
+/** The queue the server is holding, and which app left it there. */
+data class SharedQueue(val songs: List<Song>, val index: Int, val position: Long, val by: String, val changed: String)
 
 data class Album(
     val id: String,
@@ -48,6 +55,9 @@ data class Album(
     val songCount: Int,
     val artistId: String = "",
     val genre: String = "",
+    /** "Album", "EP", "Live" and so on, from the music files' tags. */
+    val types: List<String> = emptyList(),
+    val compilation: Boolean = false,
 )
 
 data class Song(
@@ -78,6 +88,7 @@ data class Song(
     val disc: Int = 0,
     /** Who the album is by, when the server says. */
     val albumArtist: String = "",
+    val playCount: Int = 0,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("title", title); put("artist", artist); put("album", album); put("coverArt", coverArt ?: "")
@@ -315,7 +326,8 @@ class Subsonic(
             .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").trim()
         val img = listOf("largeImageUrl", "mediumImageUrl").map { o.optString(it) }
             .firstOrNull { it.isNotBlank() && !it.contains("2a96cbd8b46e442fc41c2b86b821562f") }
-        return ArtistInfo(bio, img)
+        val like = (o.optJSONArray("similarArtist") ?: JSONArray()).objects().map(::parseArtist).filter { it.id.isNotBlank() && it.id != "-1" }
+        return ArtistInfo(bio, img, like, o.optString("musicBrainzId"))
     }
 
     suspend fun setRating(id: String, rating: Int) { call("setRating", listOf("id" to id, "rating" to rating.toString())) }
@@ -324,13 +336,28 @@ class Subsonic(
 
     /** Songs like this one (needs Last.fm set up in Navidrome); falls back to random songs from the same genre. */
     suspend fun songRadio(song: Song, count: Int = 60): List<Song> {
-        val similar = runCatching {
-            (call("getSimilarSongs", listOf("id" to song.id, "count" to count.toString())).optJSONObject("similarSongs")
-                ?.optJSONArray("song") ?: JSONArray()).objects().map(::parseSong)
-        }.getOrDefault(emptyList())
+        val similar = similar(song.id, count)
         val list = if (similar.size >= 5) similar else randomSongs(count, null, song.genre.ifBlank { null })
         return listOf(song) + list.filter { it.id != song.id }
     }
+
+    private suspend fun similar(id: String, count: Int): List<Song> = runCatching {
+        (call("getSimilarSongs", listOf("id" to id, "count" to count.toString())).optJSONObject("similarSongs")?.optJSONArray("song") ?: JSONArray()).objects().map(::parseSong)
+    }.getOrDefault(emptyList())
+
+    /** Music that goes with an album: songs like several of its own, with one of the album's coming round every so often. */
+    suspend fun albumRadio(album: Album, songs: List<Song>, count: Int = 60): List<Song> = coroutineScope {
+        val own = songs.map { it.id }.toSet(); val seeds = songs.shuffled()
+        val like = seeds.take(4).map { s -> async { similar(s.id, 30) } }.awaitAll()
+        val found = (0 until (like.maxOfOrNull { it.size } ?: 0)).flatMap { i -> like.mapNotNull { it.getOrNull(i) } }.filter { it.id !in own }.distinctBy { it.id }
+        val rest = if (found.size >= 10) found else (found + randomSongs(count, null, album.genre.ifBlank { songs.firstOrNull { it.genre.isNotBlank() }?.genre })).filter { it.id !in own }.distinctBy { it.id }
+        rest.take(count).chunked(5).flatMapIndexed { i, five -> listOfNotNull(seeds.getOrNull(i)) + five }.ifEmpty { seeds }
+    }
+
+    /** What other people play most by them (needs Last.fm set up in Navidrome). */
+    suspend fun artistTop(name: String): List<Song> = runCatching {
+        (call("getTopSongs", listOf("artist" to name, "count" to "10")).optJSONObject("topSongs")?.optJSONArray("song") ?: JSONArray()).objects().map(::parseSong)
+    }.getOrDefault(emptyList())
 
     suspend fun artistRadio(artist: Artist, count: Int = 60): List<Song> {
         val similar = runCatching {
@@ -393,11 +420,59 @@ class Subsonic(
         false
     }
 
+    /** Asks Navidrome's own API, signing in once more if the sign-in had run out. */
+    private suspend fun native(method: String, path: String, body: JSONObject? = null): String = withContext(Dispatchers.IO) {
+        for (go in 0..1) {
+            // As plain bytes: with a character set after it, Navidrome takes the text for an M3U file and makes an empty playlist.
+            val b = body?.toString()?.toByteArray()?.toRequestBody("application/json".toMediaType())
+            val (code, text) = http.newCall(Request.Builder().url(root + path).header("x-nd-authorization", "Bearer ${nativeToken()}").method(method, b).build()).execute().use { it.code to it.body?.string().orEmpty() }
+            if (code in 200..299) return@withContext text
+            ndToken = null
+            if (code != 401 || go == 1) throw SubsonicException("Server replied $code")
+        }
+        ""
+    }
+
+    /** Your own playlists that fill themselves, by id. Rules this app doesn't understand come back as null. */
+    suspend fun smartPlaylists(): Map<String, SmartRules?> = JSONArray(native("GET", "/api/playlist?_start=0&_end=1000").ifBlank { "[]" }).objects()
+        .filter { !it.isNull("rules") && it.optString("ownerName").equals(user, true) }.associate { it.optString("id") to SmartRules.of(it.getJSONObject("rules")) }
+
+    /** Makes a playlist that fills itself, or changes one. Gives back its id. */
+    suspend fun saveSmart(id: String?, name: String, rules: SmartRules): String {
+        val body = JSONObject().put("name", name).put("rules", rules.toJson())
+        if (id != null) {
+            // Everything else about it stays as it was.
+            val old = JSONObject(native("GET", "/api/playlist/${Uri.encode(id)}"))
+            native("PUT", "/api/playlist/${Uri.encode(id)}", body.put("id", id).put("comment", old.optString("comment")).put("public", old.optBoolean("public")))
+            return id
+        }
+        val made = JSONObject(native("POST", "/api/playlist", body)).optString("id")
+        if (made.isBlank()) throw SubsonicException("The server didn't save the playlist")
+        // Older servers save the name and quietly drop the rules.
+        if (JSONObject(native("GET", "/api/playlist/${Uri.encode(made)}")).isNull("rules")) { deletePlaylist(made); throw SubsonicException("Smart playlists need a newer Navidrome") }
+        return made
+    }
+
+    suspend fun deletePlaylist(id: String) { call("deletePlaylist", listOf("id" to id)) }
+
+    /** Leaves your queue on the server for your other devices. Sent as a form, because a long one doesn't fit in an address. */
+    suspend fun saveQueue(ids: List<String>, current: String, position: Long) = withContext(Dispatchers.IO) {
+        val form = okhttp3.FormBody.Builder().apply { ids.forEach { add("id", it) } }.add("current", current).add("position", "$position").build()
+        http.newCall(Request.Builder().url(url("savePlayQueue")).post(form).build()).execute().use { if (!it.isSuccessful) throw SubsonicException("Server replied ${it.code}") }
+    }
+
+    suspend fun sharedQueue(): SharedQueue? {
+        val o = call("getPlayQueue").optJSONObject("playQueue") ?: return null
+        val list = (o.optJSONArray("entry") ?: return null).objects().map(::parseSong)
+        if (list.isEmpty()) return null
+        return SharedQueue(list, list.indexOfFirst { it.id == o.optString("current") }.coerceAtLeast(0), o.optLong("position"), o.optString("changedBy"), o.optString("changed"))
+    }
+
     /** Songs from Navidrome's own API, sorted by e.g. playCount, rating, createdAt or playDate. */
-    suspend fun songStats(sort: String, order: String, count: Int, libraries: Set<String> = emptySet()): List<SongStat> = withContext(Dispatchers.IO) {
+    suspend fun songStats(sort: String, order: String, count: Int, libraries: Set<String> = emptySet(), from: Int = 0): List<SongStat> = withContext(Dispatchers.IO) {
         val token = nativeToken()
         val req = Request.Builder()
-            .url("$root/api/song?_start=0&_end=$count&_sort=$sort&_order=$order" + libraries.joinToString("") { "&library_id=" + Uri.encode(it) })
+            .url("$root/api/song?_start=$from&_end=${from + count}&_sort=$sort&_order=$order" + libraries.joinToString("") { "&library_id=" + Uri.encode(it) })
             .header("x-nd-authorization", "Bearer $token")
             .build()
         http.newCall(req).execute().use { r ->
@@ -459,10 +534,33 @@ class Music(val api: Subsonic, private val selected: () -> Set<String>) {
 
     suspend fun topSongs(count: Int): List<SongStat> = api.topSongs(count, selected())
 
+    /**
+     * Songs you've played a lot but not for a good while, with when that was. A newer library, where nothing is old enough yet,
+     * is filled up with songs that have never been played.
+     */
+    suspend fun forgotten(count: Int): List<Pair<Song, String>> {
+        val today = java.time.Instant.now()
+        val played = runCatching { api.topSongs(500, selected()) }.getOrDefault(emptyList()).mapNotNull { s -> daysSince(s.playDate, today)?.let { s.song to it } }
+        val old = listOf(180, 90, 45).map { d -> played.filter { it.second >= d } }.firstOrNull { it.size >= 10 } ?: played.filter { it.second >= 45 }
+        val back = old.take(count * 2).shuffled().take(count).map { (s, d) -> s to "Last played ${ago(d)}" }
+        if (back.size >= 10) return back
+        val have = back.map { it.first.id }.toSet()
+        return back + randomSongs(200).filter { it.playCount == 0 && it.id !in have }.distinctBy { it.id }.take(count - back.size).map { it to "Not played yet" }
+    }
+
     suspend fun topAlbums(count: Int): List<Album> = albums("frequent", count).filter { it.playCount > 0 }
 
     suspend fun randomSongs(size: Int = 100): List<Song> =
         perLibrary { api.randomSongs(size, it) }.flatten().shuffled().take(size)
+}
+
+/** Whole days since a date the server gave, or null if it isn't one. */
+fun daysSince(date: String, now: java.time.Instant): Int? = runCatching { java.time.OffsetDateTime.parse(date).toInstant() }.getOrNull()?.takeIf { it.epochSecond > 0 }?.let { java.time.Duration.between(it, now).toDays().toInt() }
+
+/** 100 -> "3 months ago" */
+fun ago(days: Int): String {
+    val (k, w) = if (days >= 365) days / 365 to "year" else if (days >= 60) days / 30 to "month" else if (days >= 14) days / 7 to "week" else days.coerceAtLeast(1) to "day"
+    return if (k == 1) "a $w ago" else "$k ${w}s ago"
 }
 
 fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
@@ -479,6 +577,8 @@ private fun parseAlbum(o: JSONObject) = Album(
     songCount = o.optInt("songCount"),
     artistId = o.optString("artistId"),
     genre = o.optString("genre"),
+    types = o.optJSONArray("releaseTypes")?.let { a -> (0 until a.length()).map(a::optString) } ?: emptyList(),
+    compilation = o.optBoolean("isCompilation"),
 )
 
 private fun parseSong(o: JSONObject) = Song(
@@ -505,6 +605,7 @@ private fun parseSong(o: JSONObject) = Song(
     bitDepth = o.optInt("bitDepth"),
     disc = o.optInt("discNumber"),
     albumArtist = o.optString("displayAlbumArtist"),
+    playCount = o.optInt("playCount"),
 )
 
 private fun parsePlaylist(o: JSONObject) = Playlist(
@@ -514,6 +615,7 @@ private fun parsePlaylist(o: JSONObject) = Playlist(
     duration = o.optInt("duration"),
     coverArt = o.optString("coverArt").ifEmpty { null },
     owner = o.optString("owner"),
+    fixed = o.optBoolean("readonly"),
 )
 
 private fun parseArtist(o: JSONObject) = Artist(
@@ -521,4 +623,5 @@ private fun parseArtist(o: JSONObject) = Artist(
     name = o.optString("name"),
     coverArt = o.optString("coverArt").ifEmpty { null },
     albumCount = o.optInt("albumCount"),
+    mbid = o.optString("musicBrainzId"),
 )

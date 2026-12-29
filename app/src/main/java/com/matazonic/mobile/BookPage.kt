@@ -100,6 +100,7 @@ private fun BookBody(id: String, d: BookDetail, state: androidx.compose.foundati
     LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(bottom = 24.dp)) {
         item { Hero(id, d, nav) }
         item { Actions(id, d) }
+        if (!d.book.podcast) d.about.series.firstOrNull { it.id.isNotBlank() }?.let { s -> item { SeriesListen(id, s) } }
         if (!d.book.podcast) item { People(d, nav) }
         if (d.description.isNotBlank()) item { Summary(d.description) }
         if (a.genres.isNotEmpty()) item { Genres(a.genres, nav) }
@@ -208,6 +209,15 @@ private fun Actions(id: String, d: BookDetail) {
         }
         SavedBooks.all[id]?.let { b -> Txt(if (b.done) "On this phone · ${bytes(b.size)}" else savedLine(b), 13.sp, 600, Hl, Modifier.fillMaxWidth().padding(top = 8.dp), align = TextAlign.Center) }
     }
+}
+
+/** One switch for the whole series: when a book ends, the next one starts. */
+@Composable
+private fun SeriesListen(id: String, s: InSeries) = Card(Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp)) {
+    var on by remember(s.id) { mutableStateOf(Books.seriesOn(s.id)) }
+    val next = load("b-next:$id:${Session.offline}") { listOfNotNull(Books.nextInSeries(id, s)) }.value
+    val what = when { next == null -> s.name; next.isEmpty() -> "There's nothing after this one in your library yet"; on -> "Next: ${next[0].title}"; else -> "Carry on to ${next[0].title} when this one ends" }
+    Toggle("Series listen", on, what) { on = it; Books.setSeries(s.id, it) }
 }
 
 /** Who wrote it and who reads it. Tapping a name shows their other books. */
