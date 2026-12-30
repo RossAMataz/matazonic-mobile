@@ -54,6 +54,9 @@ object Player {
     private var streamQuality = 0
     private var submitted: String? = null
     private var pausedAt = 0L
+    /** The song that was on before the player moved, and when you last chose where to go yourself. */
+    private var was: Song? = null
+    private var steppedAt = 0L
     private var extended: String? = null
     private var connecting = false
     private val scope = MainScope()
@@ -116,6 +119,8 @@ object Player {
                         if (restarted && s != null && a != null) c.replaceMediaItem(c.currentMediaItemIndex, build(a, s, 0))
                     }
                     submitted = null
+                    val left = was; was = item?.mediaId?.let { songs[it] }
+                    if (left != null && reason != M3.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && reason != M3.MEDIA_ITEM_TRANSITION_REASON_REPEAT) judge(left, position, reason == M3.MEDIA_ITEM_TRANSITION_REASON_AUTO)
                     val s = item?.mediaId?.let { songs[it] } ?: return
                     if (sleepAtEnd && reason == M3.MEDIA_ITEM_TRANSITION_REASON_AUTO) { c.pause(); sleepAtEnd = false }
                     else if (c.playWhenReady && Session.prefs.scrobble && !Cast.onTv) scope.launch { runCatching { Session.api?.scrobble(s.id, false) } }
@@ -136,6 +141,7 @@ object Player {
                 if (c.isPlaying) {
                     // Now and then, in case the phone dies before you press pause.
                     if (++n % 90 == 0 && !isBook) Handoff.tell(0)
+                    if (n % 30 == 0) Widget.tick()
                     position = offsetMs + c.currentPosition
                     val s = current
                     // Count a play halfway through, or after four minutes.
@@ -204,8 +210,8 @@ object Player {
     fun toggle() { controller?.let { if (it.isPlaying) it.pause() else { if (it.playbackState == M3.STATE_IDLE) it.prepare(); it.play() } } }
     fun pause() { controller?.pause() }
     fun next() { if (isBook) Books.skip(Session.prefs.skipForward.toDouble()) else controller?.seekToNext() }
-    fun previous() { if (isBook) Books.skip(-Session.prefs.skipBack.toDouble()) else controller?.seekToPrevious() }
-    fun jumpTo(i: Int) { controller?.run { seekTo(i, 0L); play() } }
+    fun previous() { steppedAt = android.os.SystemClock.elapsedRealtime(); if (isBook) Books.skip(-Session.prefs.skipBack.toDouble()) else controller?.seekToPrevious() }
+    fun jumpTo(i: Int) { steppedAt = android.os.SystemClock.elapsedRealtime(); controller?.run { seekTo(i, 0L); play() } }
     fun remove(i: Int) { controller?.removeMediaItem(i) }
     fun toggleShuffle() { controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }
     fun cycleRepeat() {
@@ -225,6 +231,26 @@ object Player {
             c.play()
         } else c.seekTo(ms.coerceAtLeast(0L))
         position = ms
+    }
+
+    /** Hearing most of a song counts for it, and skipping early on counts against. Picking another one from the queue says nothing. */
+    private fun judge(s: Song, at: Long, ended: Boolean) {
+        val long = s.duration * 1000L
+        if (ended || (long > 0 && at > long * 0.65)) Flow.finished(s)
+        else if (at < minOf(90_000L, long / 2) && android.os.SystemClock.elapsedRealtime() - steppedAt > 1500) Flow.skipped(s)
+    }
+
+    /** The songs still to come that the app chose, or null when they're shuffled and "to come" means nothing. */
+    fun coming(): List<String>? { val c = controller ?: return null; return if (isBook || c.shuffleModeEnabled) null else (c.currentMediaItemIndex + 1 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }.filter(Flow::chosen) }
+    /** Everything that's been on already. */
+    fun gone(): List<String> { val c = controller ?: return emptyList(); return (0..c.currentMediaItemIndex).filter { it < c.mediaItemCount }.map { c.getMediaItemAt(it).mediaId } }
+    /** Puts these in place of the ones the app had chosen. What you added yourself stays where it is, in front. */
+    fun swapComing(list: List<Song>) {
+        val c = controller ?: return; val a = Session.api ?: return
+        list.forEach { songs[it.id] = it }
+        val old = coming()?.toSet() ?: return; val new = list.map { it.id }.toSet()
+        for (i in c.mediaItemCount - 1 downTo c.currentMediaItemIndex + 1) { val id = c.getMediaItemAt(i).mediaId; if (id in old || (id in new && Flow.chosen(id))) c.removeMediaItem(i) }
+        c.addMediaItems(list.map { build(a, it, 0) }); saveQueue()
     }
 
     // ---------------------------------------------------------------- queue
@@ -248,6 +274,7 @@ object Player {
     fun play(list: List<Song>, start: Int = 0, shuffle: Boolean = false, at: Long = 0) {
         if (Session.api == null) return
         if (list.isEmpty()) { toast = "There's nothing to play here"; return }
+        Flow.fresh()
         val c = controller ?: run { pending = { play(list, start, shuffle, at) }; connect(); return }
         val items = ready(if (shuffle) list.shuffled() else list).toMutableList()
         val first = if (shuffle) 0 else start
@@ -316,8 +343,9 @@ object Player {
         extended = s.id
         scope.launch {
             val have = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }.toSet()
-            val more = runCatching { a.songRadio(s, 40) }.getOrDefault(emptyList()).filter { it.id !in have }.take(25)
+            val more = runCatching { if (Session.prefs.smartQueue) Flow.more(a, s, have, 25) else a.songRadio(s, 40).filter { it.id !in have }.take(25) }.getOrDefault(emptyList())
             if (more.isEmpty() || current?.id != s.id) return@launch
+            Flow.chose(more)
             more.forEach { songs[it.id] = it }
             c.addMediaItems(more.map { build(a, it, 0) })
         }
@@ -380,19 +408,20 @@ object Player {
                 val u = s.copy(starred = on)
                 songs[s.id] = u; Stars.changed[s.id] = on; Downloads.star(s.id, on)
                 if (current?.id == s.id) current = u
-                PlaybackService.live?.refreshButtons()
+                PlaybackService.live?.refreshButtons(); Widget.changed()
+                if (on && current?.id == s.id) Flow.loved(u)
                 toast = if (on) "Added to favourites" else "Removed from favourites"
                 if (on && Session.prefs.downloadFavourites && !Downloads.has(s.id)) Downloads.add(listOf(u), quiet = true)
             } catch (e: Exception) { toast = friendly(e) }
         }
     }
 
-    /** Fetches songs and plays them, with a message if it goes wrong. */
-    fun playFrom(shuffle: Boolean = false, message: String? = null, fetch: suspend (Subsonic) -> List<Song>) {
+    /** Fetches songs and plays them, with a message if it goes wrong. "chosen" means the app picked them, so it may change them as you skip. */
+    fun playFrom(shuffle: Boolean = false, message: String? = null, chosen: Boolean = false, fetch: suspend (Subsonic) -> List<Song>) {
         val a = Session.api ?: return
         message?.let { toast = it }
         scope.launch {
-            try { play(fetch(a), shuffle = shuffle) } catch (e: Exception) { toast = friendly(e) }
+            try { val l = fetch(a); play(l, shuffle = shuffle); if (chosen) Flow.chose(l) } catch (e: Exception) { toast = friendly(e) }
         }
     }
 }

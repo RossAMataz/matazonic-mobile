@@ -54,10 +54,25 @@
         <meta-data android:name="androidx.car.app.TintableAttributionIcon" android:resource="@drawable/ic_note" />
         <!-- Cover pictures for the car's screen, and nothing else. -->
         <provider android:name=".ArtProvider" android:authorities="${applicationId}.art" android:exported="true" tools:ignore="ExportedContentProvider" />
-        <receiver android:name=".WidgetProvider" android:exported="false" android:label="Matazonic">
+        <receiver android:name=".WidgetSmall" android:exported="false" android:label="Small square">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_small" />
+        </receiver>
+        <receiver android:name=".WidgetProvider" android:exported="false" android:label="Wide">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info" />
         </receiver>
+        <receiver android:name=".WidgetLarge" android:exported="false" android:label="Large">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_large" />
+        </receiver>
+        <receiver android:name=".WidgetFull" android:exported="false" android:label="Extra large">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_full" />
+        </receiver>
+        <activity android:name=".WidgetSetup" android:exported="true" android:excludeFromRecents="true" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" /></intent-filter>
+        </activity>
         <service android:name="androidx.work.impl.foreground.SystemForegroundService" android:foregroundServiceType="dataSync" tools:node="merge" />
         <!-- Only hands over the yearly review picture you choose to share. -->
         <provider

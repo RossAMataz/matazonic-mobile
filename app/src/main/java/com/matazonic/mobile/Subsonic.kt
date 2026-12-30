@@ -330,18 +330,25 @@ class Subsonic(
         return ArtistInfo(bio, img, like, o.optString("musicBrainzId"))
     }
 
+    suspend fun song(id: String): Song = parseSong(call("getSong", listOf("id" to id)).getJSONObject("song"))
+
     suspend fun setRating(id: String, rating: Int) { call("setRating", listOf("id" to id, "rating" to rating.toString())) }
 
     suspend fun star(id: String, on: Boolean) { call(if (on) "star" else "unstar", listOf("id" to id)) }
 
-    /** Songs like this one (needs Last.fm set up in Navidrome); falls back to random songs from the same genre. */
+    /** Songs like this one, by how they sound if AudioMuse is connected or otherwise by what Last.fm knows (set up in Navidrome); falls back to random songs from the same genre. */
     suspend fun songRadio(song: Song, count: Int = 60): List<Song> {
         val similar = similar(song.id, count)
         val list = if (similar.size >= 5) similar else randomSongs(count, null, song.genre.ifBlank { null })
         return listOf(song) + list.filter { it.id != song.id }
     }
 
-    private suspend fun similar(id: String, count: Int): List<Song> = runCatching {
+    private suspend fun similar(id: String, count: Int): List<Song> {
+        if (Muse.on) try { Muse.similar(id, count).takeIf { it.size >= 5 }?.let { return it } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { android.util.Log.w("Matazonic", "AudioMuse", e) }
+        return listed(id, count)
+    }
+
+    private suspend fun listed(id: String, count: Int): List<Song> = runCatching {
         (call("getSimilarSongs", listOf("id" to id, "count" to count.toString())).optJSONObject("similarSongs")?.optJSONArray("song") ?: JSONArray()).objects().map(::parseSong)
     }.getOrDefault(emptyList())
 

@@ -1,0 +1,4 @@
+New
+- Home screen widgets in four sizes: 2×2, 4×2, 4×3 and 4×4
+- Eight styles to choose from: Classic, Sunset, Mixtape, Big cover, Record, Tile, Waveform and Gig ticket
+- Widget colours from the app, the album cover or your wallpaper

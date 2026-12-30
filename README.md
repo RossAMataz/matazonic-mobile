@@ -38,7 +38,11 @@ These use made-up albums and accounts.
 - **Artist pages**: biography, albums, EPs, singles and live records in their own sections, popular songs, similar artists, and a full discography with a tick on what you have
 - **Radio and forgotten music**: a radio from any song, album or artist, and a row of old favourites you haven't played for a while
 - **Waveform seek bar and moving artwork** in the player, both optional
-- **Home screen widget**: what's playing, its buttons, and the book you're part-way through
+- **Discover**: search by description ("rainy day piano"), sonic journeys that glide from one song to another or towards a mood, and a mix made for you. The first two need [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI), a free program for your own server, connected in Settings → Discovery
+- **A queue that learns**: radios and mixes change as you skip and heart. Songs you added yourself are never touched
+- **Crossfade and automix**: songs overlap by a set time, or by ear, following how each one ends. Albums still run straight on
+- **Landscape and tablet** layouts
+- **Home screen widgets** in 2×2, 4×2, 4×3 and 4×4, each with its own choice of eight styles: Classic, Sunset, Mixtape, Big cover, Record, Tile, Waveform and Gig ticket. Colours can follow the app, the album cover or your wallpaper
 - **Your audiobook library your way**: order by title, author, date added, release or length, with 2 to 5 covers across, and each series behind one cover if you like
 - **A to Z down the side** of All books, Series and Authors, to get to a name quickly
 - **Your own layout**: reorder, hide and rename home rows, show what you played last or choose your own shortcuts, and add rows for an artist, genre, decade, library, playlist, author or series
@@ -108,4 +112,4 @@ Found a bug or have an idea? [Open an issue](https://github.com/RossAMataz/mataz
 
 ## Licences
 
-Matazonic is GPL-3.0. The Inter and Audiowide fonts are under the SIL Open Font License (see `licenses/`).
+Matazonic is GPL-3.0. The Inter, Audiowide and Space Mono fonts are under the SIL Open Font License, and Permanent Marker is under the Apache License 2.0 (see `licenses/`).

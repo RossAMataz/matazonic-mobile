@@ -138,7 +138,7 @@ fun ArtistScreen(id: String, title: String, nav: Nav) {
                         listOfNotNull(years.minOrNull()?.let { f -> if (f == years.max()) "$f" else "$f–${years.max()}" })
                     Txt(facts.joinToString("  ·  "), 13.sp, color = Muted, lines = 2, align = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        BigButton("Artist radio", icon = Ic.podcast) { Player.playFrom(message = "Starting ${a.name} radio…") { it.artistRadio(a) } }
+                        BigButton("Artist radio", icon = Ic.podcast) { Player.playFrom(message = "Starting ${a.name} radio…", chosen = true) { it.artistRadio(a) } }
                         BigButton("Shuffle", icon = Ic.shuffle, primary = false) { Player.playFrom(shuffle = true, message = "Shuffling ${a.name}…") { x -> mine.take(40).flatMap { x.album(it.id).second } } }
                     }
                 }

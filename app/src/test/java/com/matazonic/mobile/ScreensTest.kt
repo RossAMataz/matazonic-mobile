@@ -64,6 +64,8 @@ class ScreensTest {
     private var oldPlays = false
     private var yearOfMusic = false
     private var smartLists = false
+    private var muse = false
+    private var museEmpty = false
     private val sent = Collections.synchronizedList(mutableListOf<String>())
     private val chart get() = (listOf("Dracula" to "Bram Stoker", "Frankenstein" to "Test Author 3", "A Test Book With Quite a Long Name (Unabridged)" to "Someone New") + (4..25).map { "Chart Book $it" to if (it == 14) "Test Author 2" else "Chart Author $it" })
         .mapIndexed { i, (t, a) -> """{"id":"c$i","name":"$t","artistName":"$a","releaseDate":"2026-11-05","artworkUrl100":"${url()}/items/${i + 10}/cover/100x100bb.png","url":"https://books.apple.com/x","genres":[{"name":"Horror"},{"name":"Audiobooks"}]}""" }.joinToString(",", """{"feed":{"results":[""", "]}}")
@@ -72,6 +74,13 @@ class ScreensTest {
     private fun reply(path: String): String? {
         fun sub(x: String) = """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.54.3 (abc)"$x}}"""
         return when {
+            path == "/api/version" && muse -> """{"app_version":"v3.9.0"}"""
+            path == "/api/clap/stats" && muse -> """{"loaded":true,"song_count":128869}"""
+            path == "/api/clap/search" && muse -> """{"query":"x","count":4,"results":[${(1..4).joinToString(",") { """{"item_id":"m$it","title":"x","author":"y","similarity":0.3}""" }}]}"""
+            path.startsWith("/api/similar_tracks?") && muse -> (1..9).joinToString(",", "[", "]") { """{"item_id":"m$it","title":"x","author":"y","album":"z","distance":0.1}""" }
+            path.startsWith("/api/find_path?") && muse -> """{"path":[${(listOf("s1") + (1..6).map { "m$it" }).joinToString(",") { """{"item_id":"$it"}""" }}],"total_distance":1.0}"""
+            path == "/api/alchemy" && muse -> """{"results":[${(1..12).joinToString(",") { """{"item_id":"m$it"}""" }}],"filtered_out":[]}"""
+            "/rest/getSong?" in path -> { val id = path.substringAfter("&id=").substringBefore("&"); val n = id.drop(1).toInt(); if (id == "m3") """{"subsonic-response":{"status":"failed","error":{"code":70,"message":"data not found"}}}""" else sub(""","song":{"id":"$id","title":"${listOf("Rain on Glass", "Slow River", "Gone", "Paper Lanterns", "The Long Way Home", "Night Bus", "Harbour Lights")[(n - 1) % 7]}${if (n > 7) " $n" else ""}","artist":"${listOf("Ana Reyes", "Quartet", "The Test Band")[n % 3]}","album":"Album $n","coverArt":"al-$n","duration":${190 + n * 7}}""") }
             path == "/status" -> """{"serverVersion":"2.17.5"}"""
             twoNames && "/rest/getArtists" in path -> sub(""","artists":{"index":[]}""")
             twoNames && "/rest/search3" in path -> {
@@ -157,6 +166,10 @@ class ScreensTest {
             override fun dispatch(r: RecordedRequest): MockResponse {
                 val p = r.path!!; asked += p; if (r.method != "GET") sent += "${r.method} $p ${r.getHeader("Content-Type")} ${r.body.readUtf8()}"
                 if ("getCoverArt" in p || "/cover" in p || "/api/authors/" in p) return MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(art[Math.floorMod(p.substringAfter("&id=").substringBefore("&").hashCode() + p.substringAfter("/items/").take(2).hashCode(), art.size)].readBytes()))
+                if (muse && listOf("/api/version", "/api/clap", "/api/similar", "/api/find_path", "/api/alchemy").any(p::startsWith)) {
+                    if (r.getHeader("Authorization") != "Bearer good") return MockResponse().setResponseCode(401).setBody("""{"error":"Unauthorized","error_code":1005}""")
+                    if (museEmpty && "/version" !in p) return MockResponse().setResponseCode(503).setBody("""{"error_code":3002,"error_message":"The search index is empty."}""")
+                }
                 return reply(p)?.let { MockResponse().setBody(it) } ?: MockResponse().setResponseCode(404)
             }
         }
@@ -371,23 +384,113 @@ class ScreensTest {
         assertEquals(Waves.PARTS, Waves.saved("s1")!!.size); assertEquals(null, Waves.saved("s2"))
     }
     @Test fun homeScreenWidget() {
-        signIn(); val c = ApplicationProvider.getApplicationContext<Application>()
-        fun has(v: android.view.View, id: Int) = v.findViewById<android.view.View>(id)
+        signIn(); val c = ApplicationProvider.getApplicationContext<Application>(); val d = c.resources.displayMetrics.density
         fakeSong(); Session.prefs.savedBook = """{"id":"b0","episode":"","title":"Dracula","author":"Bram Stoker"}"""
-        val s = Widget.state(); assertEquals("Test Song 1", s.title); assertTrue(s.playing); assertEquals("Dracula", s.carryOn?.third)
-        val art = android.graphics.BitmapFactory.decodeFile(this.art[3].path); val d = c.resources.displayMetrics.density
-        var n = 0
-        fun check(st: WidgetState, tall: Boolean, w: Int, h: Int): android.view.View {
-            val v = Widget.views(c, st, if (st.art != null) art else null, tall).apply(c, android.widget.FrameLayout(c))
-            v.measure(android.view.View.MeasureSpec.makeMeasureSpec((w * d).toInt(), android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec((h * d).toInt(), android.view.View.MeasureSpec.EXACTLY)); v.layout(0, 0, v.measuredWidth, v.measuredHeight)
-            val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888); v.draw(android.graphics.Canvas(b)); File("build/screens/widget${++n}.png").outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
-            return v
+        val st = Widget.state(); assertEquals("Test Song 1", st.title); assertTrue(st.playing); assertEquals("Dracula", st.carryOn?.third)
+        val art = android.graphics.BitmapFactory.decodeFile(File(this.art[0].parentFile, "mix_disco.jpg").path)
+        fun save(b: android.graphics.Bitmap, n: String) = File("build/screens/$n.png").apply { parentFile!!.mkdirs() }.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        val wave = FloatArray(Waves.PARTS) { i -> (0.35 + 0.3 * Math.sin(i * 0.9) * Math.cos(i * 0.23) + 0.3 * Math.abs(Math.sin(i * 0.11))).toFloat().coerceIn(0.05f, 1f) }
+        fun song(t: String = "Midnight Something", a: String = "The Test Band", book: Boolean = false, carry: String? = "Dracula", part: Float = 0.38f, w: FloatArray? = wave) = WidgetSong(t, a, true, book, carry, if (book) null else false, part, if (book) "5h 12m left" else "3:41", w, if (book) null else 84_000)
+        val shapes = WidgetSize.entries.map { it.dp }
+        /** Every style at every size on one sheet, so they can be looked over together. */
+        fun sheet(name: String, s: WidgetSong, pic: android.graphics.Bitmap?, sizes: List<SizeFdp> = shapes, least: Int = 36, look: (WidgetStyle) -> WidgetLook = { WidgetLook(it) }) {
+            val g = 14f; val out = android.graphics.Bitmap.createBitmap(((sizes.sumOf { it.w.toDouble() }.toFloat() + g * (sizes.size + 1)) * 1.5f).toInt(), ((sizes.maxOf { it.h } + g) * WidgetStyle.entries.size * 1.5f + 20).toInt(), android.graphics.Bitmap.Config.ARGB_8888); val cv = android.graphics.Canvas(out); cv.drawColor(0xFF5A5470.toInt()); cv.scale(1.5f, 1.5f)
+            WidgetStyle.entries.forEachIndexed { row, style -> var x = g; sizes.forEach { z ->
+                val f = WidgetArt.draw(c, look(style), s, pic, z.w, z.h, 1_000_000); val y = g + row * (sizes.maxOf { it.h } + g)
+                cv.drawBitmap(f.picture, null, android.graphics.RectF(x, y, x + z.w, y + z.h), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)); x += z.w + g
+                // Every button is inside the widget, big enough to hit, and none sits on another.
+                val play = f.taps.single { it.what == "play" }; assertEquals("Pause", play.says)
+                f.taps.forEach { t -> assertTrue("$style $z ${t.what} ${t.at}", t.at.left >= 0 && t.at.top >= 0 && t.at.right <= z.w + 0.5f && t.at.bottom <= z.h + 0.5f && t.at.width() >= least && t.at.height() >= least) }
+                for (i in f.taps.indices) for (j in 0 until i) { val r = android.graphics.RectF(f.taps[i].at); assertTrue("$style $z ${f.taps[i].what} over ${f.taps[j].what}", !(r.intersect(f.taps[j].at) && r.width() > 9 && r.height() > 9)) }
+            } }
+            save(out, name)
         }
-        val big = check(s, true, 340, 140); assertEquals(android.view.View.VISIBLE, has(big, R.id.w_book).visibility); assertEquals("Pause", has(big, R.id.w_play).contentDescription)
-        assertEquals(android.view.View.GONE, has(check(s, false, 340, 80), R.id.w_book).visibility)
+        sheet("w-own", song(), art); sheet("w-long", song("A Song With Quite a Long Name That Just Keeps Going (Remastered 2011)", "Somebody Featuring Everybody Else & Friends", carry = "The Hitchhiker's Guide to the Galaxy"), android.graphics.BitmapFactory.decodeFile(File(this.art[0].parentFile, "mix_folk.jpg").path))
+        sheet("w-cover", song(book = true, carry = null, part = 0.8f), art) { WidgetLook(it, "cover") }; sheet("w-black", song("Hey", "Bo", w = null, part = 0f), null) { WidgetLook(it, "black", 40, 10, bar = false) }
+        sheet("w-odd", song(), art, listOf(SizeFdp(364f, 84f), SizeFdp(150f, 110f), SizeFdp(272f, 188f), SizeFdp(272f, 292f)), least = 25)
+        sheet("w-odd2", song(), art, listOf(SizeFdp(640f, 116f), SizeFdp(165f, 230f), SizeFdp(172f, 300f), SizeFdp(318f, 129f), SizeFdp(364f, 262f)), least = 25)
+        // Previews for Android's list of widgets.
+        listOf("small" to (WidgetSize.Small to WidgetStyle.Record), "wide" to (WidgetSize.Wide to WidgetStyle.Sunset), "large" to (WidgetSize.Large to WidgetStyle.Cover), "full" to (WidgetSize.Full to WidgetStyle.Tile)).forEach { (n, x) -> save(WidgetArt.draw(c, WidgetLook(x.second), song(carry = null), android.graphics.BitmapFactory.decodeFile(File(this.art[0].parentFile, if (n == "full") "mix_electronic.jpg" else if (n == "small") "mix_folk.jpg" else "mix_disco.jpg").path), x.first.dp.w, x.first.dp.h, 400_000).picture, "wp_$n") }
+
+        // The real thing, as Android builds it: the clear buttons end up exactly over the drawn ones.
+        for (look in listOf(WidgetLook(WidgetStyle.Mixtape), WidgetLook(WidgetStyle.Wave))) for (z in shapes) {
+            val s = song(); val v = Widget.views(c, look, s, art, listOf(z)).apply(c, android.widget.FrameLayout(c)); val face = WidgetArt.draw(c, look, s, art, z.w, z.h, 100_000)
+            v.measure(android.view.View.MeasureSpec.makeMeasureSpec((z.w * d).toInt(), android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec((z.h * d).toInt(), android.view.View.MeasureSpec.EXACTLY)); v.layout(0, 0, v.measuredWidth, v.measuredHeight)
+            mapOf("prev" to R.id.w_prev, "play" to R.id.w_play, "next" to R.id.w_next, "heart" to R.id.w_heart, "book" to R.id.w_book).forEach { (what, id) ->
+                val t = face.taps.firstOrNull { it.what == what }; val b = v.findViewById<android.view.View>(id); val at = b.parent as android.view.View
+                if (t == null) assertEquals("$look $what", android.view.View.GONE, at.visibility) else { assertEquals(android.view.View.VISIBLE, at.visibility); assertEquals(t.says, b.contentDescription); assertEquals(t.at.left * d, b.left.toFloat(), 2f); assertEquals(t.at.top * d, b.top.toFloat(), 2f); assertEquals(t.at.right * d, b.right.toFloat(), 3f); assertEquals(t.at.bottom * d, b.bottom.toFloat(), 3f); assertTrue(b.hasOnClickListeners()) }
+            }
+        }
+        // The cassette counts by itself while a song plays, and stands still when it's paused or it's a book.
+        for (z in shapes + SizeFdp(318f, 129f)) {
+            fun clock(s: WidgetSong) = Widget.views(c, WidgetLook(WidgetStyle.Mixtape), s, art, listOf(z)).apply(c, android.widget.FrameLayout(c)).also { it.measure(android.view.View.MeasureSpec.makeMeasureSpec((z.w * d).toInt(), android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec((z.h * d).toInt(), android.view.View.MeasureSpec.EXACTLY)); it.layout(0, 0, it.measuredWidth, it.measuredHeight) }
+            val on = clock(song()); val k = on.findViewById<android.widget.Chronometer>(R.id.w_clock); k.base = k.base
+            on.measure(android.view.View.MeasureSpec.makeMeasureSpec(on.width, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(on.height, android.view.View.MeasureSpec.EXACTLY)); on.layout(0, 0, on.width, on.height)
+            if (z == WidgetSize.Wide.dp) assertEquals("01:24 / 3:41", k.text.toString())
+            assertTrue("$z ${k.text}", k.text.startsWith("01:24")); assertEquals(android.view.View.VISIBLE, (k.parent as android.view.View).visibility); assertTrue("$z fits", k.paint.measureText(k.text.toString()) <= k.width && k.lineCount == 1)
+            val out = android.graphics.Bitmap.createBitmap(on.width, on.height, android.graphics.Bitmap.Config.ARGB_8888); on.draw(android.graphics.Canvas(out)); save(out, "w-tape-${z.w.toInt()}x${z.h.toInt()}")
+            assertEquals(android.view.View.GONE, (clock(song(book = true)).findViewById<android.view.View>(R.id.w_clock).parent as android.view.View).visibility)
+            assertEquals(android.view.View.GONE, (clock(WidgetSong("a", "b", false, false, null, false, 0.3f, "3:41", null, 60_000)).findViewById<android.view.View>(R.id.w_clock).parent as android.view.View).visibility)
+        }
+        // Two shapes at once, for a phone that turns.
+        Widget.views(c, WidgetLook(), song(), art, listOf(shapes[1], SizeFdp(600f, 120f))).apply(c, android.widget.FrameLayout(c))
         // Nothing running: it shows what was on last. Nothing ever played: it just opens the app.
         Player.hasMedia = false; Session.prefs.lastWasBook = true; assertEquals("Dracula", Widget.state().title); assertTrue(Widget.state().book); Session.prefs.lastWasBook = false; Session.prefs.savedBook = ""
-        val none = check(Widget.state(), true, 340, 80); assertEquals(android.view.View.GONE, has(none, R.id.w_play).visibility)
+        val none = Widget.words(); WidgetStyle.entries.forEach { st -> shapes.forEach { z -> assertTrue("$st", WidgetArt.draw(c, WidgetLook(st), none, null, z.w, z.h, 100_000).taps.isEmpty()) } }
+        // Each widget keeps its own look, and none of them goes in a backup.
+        val p = Session.prefs; p.widgetLook = WidgetLook(WidgetStyle.Tile); assertEquals(WidgetStyle.Tile, p.widget(7).style); p.setWidget(7, WidgetLook(WidgetStyle.Ticket, "cover", 30, 12, false, false)); p.widgetLook = WidgetLook(WidgetStyle.Wave)
+        assertEquals(WidgetLook(WidgetStyle.Ticket, "cover", 30, 12, false, false), p.widget(7)); assertTrue("widget:7" !in backupText()); p.dropWidget(7); assertEquals(WidgetStyle.Wave, p.widget(7).style); p.dropWidget(7); assertEquals(WidgetLook(), WidgetLook.of("rubbish"))
+    }
+    /** A real widget from being added to being taken away, and the page Android opens to change it. */
+    @Test fun widgetAddedChangedAndRemoved() {
+        signIn(); fakeSong(); val c = ApplicationProvider.getApplicationContext<Application>(); val m = shadowOf(android.appwidget.AppWidgetManager.getInstance(c))
+        Session.prefs.widgetLook = WidgetLook(WidgetStyle.Sunset)
+        val id = m.createWidget(WidgetFull::class.java, R.layout.widget); assertEquals(listOf(id), Widget.ids(c)); assertEquals(WidgetStyle.Sunset, Session.prefs.widget(id).style)
+        var drawn = false; Widget.redraw(c) { drawn = true }; until("widget drawn") { drawn }
+        assertTrue((m.getViewFor(id).findViewById<android.widget.ImageView>(R.id.w_face).drawable as android.graphics.drawable.BitmapDrawable).bitmap.width > 100)
+        val i = android.content.Intent(c, WidgetSetup::class.java).putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+        val open = org.robolectric.Robolectric.buildActivity(WidgetSetup::class.java, i).setup(); assertTrue(!open.get().isFinishing); open.pause().stop().destroy()
+        // Asked about a widget that isn't one of ours, it closes.
+        assertTrue(org.robolectric.Robolectric.buildActivity(WidgetSetup::class.java, android.content.Intent(i).putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, 999)).create().get().isFinishing)
+        Session.prefs.widgetLook = WidgetLook(WidgetStyle.Wave); WidgetFull().onDeleted(c, intArrayOf(id)); assertEquals(WidgetStyle.Wave, Session.prefs.widget(id).style)
+    }
+    private fun withMuse() { muse = true; Session.prefs.apply { museServer = url(); museToken = "good" }; Muse.forget(); Muse.version++ }
+    @org.junit.After fun forgetMuse() { Session.prefs.apply { museServer = ""; museAway = ""; museToken = "" }; Muse.forget(); Muse.version++; Trip.from = null; Trip.to = null; Trip.mood = null; Trip.plan = null; Trip.error = null }
+
+    @Test fun connectsToAudioMuse() {
+        signIn(); muse = true; show(Nav().apply { go(Page.Discovery) }); wait("Connect"); shot("muse-settings")
+        ui.onNodeWithText("AudioMuse address").performScrollTo().performTextInput(url()); ui.onNodeWithText("API token").performScrollTo().performTextInput("bad"); ui.onNodeWithText("Connect").performScrollTo().performClick()
+        wait("AudioMuse didn't accept the API token"); assertEquals("", Session.prefs.museServer)
+        ui.onNodeWithText("API token").performScrollTo().performTextReplacement("good"); ui.onNodeWithText("Connect").performScrollTo().performClick(); wait("Disconnect"); wait("Connected · AudioMuse 3.9.0 · 128,869 songs ready"); shot("muse-connected")
+        assertEquals("good", Session.prefs.museToken); assertTrue("museToken" !in backupText() && url() !in backupText())
+    }
+    @Test fun findsMusicFromADescription() {
+        signIn(); val n = Nav().apply { describe = true; tab(Tab.Search) }; show(n); wait("Connect AudioMuse"); shot("describe-needs")
+        withMuse(); wait("Rainy day piano"); shot("describe-ideas"); ui.onNodeWithText("Rainy day piano").performClick(); wait("Paper Lanterns"); shot("describe")
+        // One of the four has gone from the library since, so three are shown, with their covers and lengths from Navidrome.
+        assertTrue(ui.onAllNodes(hasText("Gone")).fetchSemanticsNodes().isEmpty()); assertTrue(sent.any { "/api/clap/search application/json {" in it && "Rainy day piano" in it })
+        ui.onNodeWithText("Save").performClick(); until("saved") { asked.any { "/rest/createPlaylist" in it && "songId=m4" in it } }
+    }
+    @Test fun descriptionBeforeItsReady() { signIn(); withMuse(); museEmpty = true; show(Nav().apply { describe = true; tab(Tab.Search) }); wait("Rainy day piano"); ui.onNodeWithText("Rainy day piano").performClick(); wait("AudioMuse hasn't listened to enough of your music yet. Try again when its analysis has got further.") }
+    @Test fun plansAJourney() {
+        signIn(); withMuse(); fakeSong(); show(Nav().apply { go(Page.Journey) }); wait("Plan the journey"); wait("Test Song 1"); shot("journey")
+        ui.onNodeWithText("Mellow").performClick(); ui.onNodeWithText("Plan the journey").performClick(); wait("Rain on Glass"); shot("journey-plan")
+        assertTrue(asked.any { "/api/find_path?start_song_id=s1&end_mood=relaxed&max_steps=20&path_fix_size=true" in it }); assertEquals("Test Song 1", Trip.plan!!.first().title); assertEquals("Test Song 1 to mellow", Trip.name)
+        // To a song instead of a mood.
+        ui.onNodeWithText("Mellow music").performClick(); wait("End with"); ui.onNodeWithText("Search songs").performTextInput("test"); wait("Test Song 5"); ui.onAllNodes(hasText("Test Song 5"))[0].performClick(); until("picked") { Trip.to?.id == "s5" }; assertEquals(null, Trip.mood); assertEquals(null, Trip.plan)
+        ui.onNodeWithText("Plan the journey").performClick(); until("planned") { Trip.plan != null }; assertEquals("s5", Trip.plan!!.last().id)
+    }
+    @Test fun soundAlikesComeFromAudioMuse() {
+        signIn(); withMuse(); val s = Song("s1", "Test Song 1", "Test Artist", "", null, 200, 1)
+        val l = kotlinx.coroutines.runBlocking { Session.api!!.songRadio(s, 20) }; assertEquals(listOf("s1", "m1", "m2", "m4"), l.take(4).map { it.id }); assertTrue(asked.none { "getSimilarSongs" in it })
+        // Not ready yet: back to the way it was done before.
+        museEmpty = true; val b = kotlinx.coroutines.runBlocking { Session.api!!.songRadio(s, 20) }; assertTrue(asked.any { "getSimilarSongs" in it }); assertTrue(b.size > 5)
+    }
+    @Test @Config(qualifiers = "w915dp-h412dp-land-xhdpi") fun onItsSide() { signIn(); fakeSong(); val n = Nav(); show(n); wait("Your mixes"); shot("land-home"); n.playerOpen = true; ui.waitForIdle(); shot("land-player"); ui.onNode(androidx.compose.ui.test.hasContentDescription("Queue")).assertExists() }
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-hdpi") fun onATablet() { signIn(); fakeSong(); val n = Nav(); show(n); wait("Your mixes"); shot("tablet-home"); n.playerOpen = true; ui.waitForIdle(); shot("tablet-player") }
+    @Test fun widgetsPage() {
+        signIn(); fakeSong(); show(Nav().apply { go(Page.Widgets) }); wait("Add a new one"); wait("Mixtape"); shot("widgets")
+        ui.onNodeWithText("Mixtape").performClick(); until("style kept") { Session.prefs.widgetLook.style == WidgetStyle.Mixtape }; ui.onNodeWithText("4 × 4").performClick(); shot("widgets2"); ui.onNodeWithText("Add to home screen").performScrollTo(); shot("widgets3")
     }
     @Test fun ratingsCanBeSwitchedOff() { signIn(); Session.prefs.bookRatings = false; show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("Carry on"); wait("BY"); assertTrue(asked.none { "/api/search/books" in it }) }
     @Test fun tappingAnAuthor() { signIn(); show(Nav().apply { go(Page.BookPage("b0", "Dracula")) }); wait("BY"); ui.onNodeWithText("Bram Stoker").performScrollTo().performClick(); wait("Treasure Island"); assertTrue(asked.any { "filter=authors." in it }) }
@@ -457,7 +560,7 @@ class ScreensTest {
     @Test fun topFiveJoinsAnOldLayout() {
         val p = Session.prefs; val old = listOf(RowSpec("a", Source(Kind.Newest)), RowSpec("b", Source(Kind.Random), on = false))
         p.musicRows = Layout.encode(old); p.layoutVersion = 2; Layout.load()
-        assertEquals(listOf(RowSpec("MusicYear", Source(Kind.MusicYear))) + old + listOf(Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten).map { RowSpec(it.name, Source(it)) }, Layout.music)
+        assertEquals(listOf(RowSpec("Discover", Source(Kind.Discover)), RowSpec("MusicYear", Source(Kind.MusicYear))) + old + listOf(Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten).map { RowSpec(it.name, Source(it)) }, Layout.music)
         Layout.save(false, old); Layout.load(); assertEquals(old, Layout.music)
     }
     @Test fun ownMixCovers() {
@@ -610,7 +713,7 @@ class ScreensTest {
         try { show(); wait("Carry on from your TV"); wait("Your mixes"); shot("home-carry-on"); ui.onNode(androidx.compose.ui.test.hasContentDescription("No thanks")).performClick(); ui.waitForIdle(); assertEquals("x", Session.prefs.handoffNo); assertEquals(null, Handoff.found) } finally { Handoff.found = null }
     }
     @Test fun olderMusicLayoutGainsTheYearOnce() {
-        val p = Session.prefs; p.musicRows = Layout.encode(Layout.musicDefault().filter { it.source.kind != Kind.MusicYear }); p.layoutVersion = 4; Layout.load(); assertEquals(Kind.MusicYear, Layout.music[1].source.kind)
+        val p = Session.prefs; p.musicRows = Layout.encode(Layout.musicDefault().filter { it.source.kind != Kind.MusicYear }); p.layoutVersion = 4; Layout.load(); assertTrue(Layout.music.indexOfFirst { it.source.kind == Kind.MusicYear } in 1..2)
         Layout.save(false, Layout.music.filter { it.source.kind != Kind.MusicYear }); Layout.load(); assertTrue(Layout.music.none { it.source.kind == Kind.MusicYear })
     }
     @Test fun smartRulesGoThereAndBack() {

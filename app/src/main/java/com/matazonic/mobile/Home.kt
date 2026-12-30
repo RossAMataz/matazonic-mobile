@@ -126,6 +126,7 @@ private fun MusicRow(r: RowSpec, nav: Nav, music: Music, libs: List<Library>, se
                 CoverCard(music.api.coverUrl(x.coverArt), x.title, why, w, onLong = { menuFor = x }, badge = x.tier.onCovers()) { Player.tap(songs, i) } } }
         }
         Kind.MusicYear -> MusicYearRow(nav)
+        Kind.Discover -> DiscoverRow(r.title, nav)
         Kind.Playlists -> {
             val p = load("playlists") { music.api.playlists() }.value.orEmpty()
             if (p.isEmpty()) return

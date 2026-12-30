@@ -26,6 +26,30 @@ class LogicTest {
         assertEquals(1f, w[100], 0.001f); assertTrue(w[10] in 0.05f..0.3f); assertEquals(null, Waves.shape(FloatArray(Waves.PARTS)))
         assertEquals(40, Waves.fit(w, 40).size); assertEquals(1f, Waves.fit(w, 40)[39], 0.001f); assertEquals(Waves.PARTS, Waves.fit(w, 500).size)
     }
+    @Test fun songsOverlapWhereTheyShould() {
+        assertEquals(null, Mixing.plan("off", 6, 200_000, null, null)); assertEquals(null, Mixing.plan("cross", 6, 20_000, null, null)); assertEquals(MixPlan(194_000, 6_000), Mixing.plan("cross", 6, 200_000, null, null))
+        val loud = FloatArray(160) { 0.8f }; val fades = FloatArray(160) { if (it < 152) 0.8f else 0.1f }; val slow = FloatArray(160) { if (it < 6) 0.05f else 0.8f }
+        // Ends at full tilt: a short overlap. Dies away over ten seconds: the whole of that. A quiet opening gets longer.
+        assertEquals(MixPlan(198_000, 2_000), Mixing.plan("auto", 6, 200_000, loud, loud)); assertEquals(MixPlan(190_000, 10_000), Mixing.plan("auto", 6, 200_000, fades, loud))
+        val q = Mixing.plan("auto", 6, 200_000, loud, slow)!!; assertTrue("$q", q.length in 4_500..5_000 && q.at + q.length == 200_000L)
+        // Half a minute of silence at the end isn't sat through.
+        val gap = Mixing.plan("auto", 6, 200_000, FloatArray(160) { if (it < 136) 0.8f else 0.05f }, loud)!!; assertEquals(MixPlan(175_000, 12_000), gap)
+        assertEquals(1f to 0f, Mixing.levels(0f)); val (a, b) = Mixing.levels(0.5f); assertEquals(1f, a * a + b * b, 0.001f); assertEquals(0f, Mixing.levels(2f).first, 0.001f)
+    }
+    @Test fun skipsShapeWhatComesNext() {
+        fun s(id: String, artist: String, genre: String) = Song(id, "T$id", artist, "", null, 200, 1, genre = genre)
+        val list = listOf(s("1", "Abba", "Pop"), s("2", "Slayer", "Metal"), s("3", "Queen", "Rock"), s("4", "Tool", "Metal"))
+        assertEquals(list, Flow.weed(list, emptyList(), emptyList())); assertEquals(list, Flow.weed(list, listOf(s("9", "Abba", "Pop")), emptyList()))
+        assertEquals(listOf("2", "3", "4"), Flow.weed(list, listOf(s("8", "ABBA", "Pop"), s("9", "Abba", "Pop")), emptyList()).map { it.id })
+        val metal = listOf(s("7", "X", "Metal"), s("8", "Y", "Metal"), s("9", "Z", "Metal"))
+        assertEquals(listOf("1", "3"), Flow.weed(list, metal, emptyList()).map { it.id }); assertEquals(4, Flow.weed(list, metal, listOf(s("6", "W", "Metal"))).size)
+        assertEquals(listOf("2", "3", "4"), Flow.weed(list, listOf(list[0]), emptyList()).map { it.id })
+    }
+    @Test fun museAddresses() {
+        assertEquals("http://192.168.1.10:8000", museAddress("192.168.1.10")); assertEquals("http://192.168.1.10:9000", museAddress("192.168.1.10:9000/")); assertEquals("https://muse.example.com", museAddress("https://muse.example.com")); assertEquals("", museAddress(" "))
+        fun s(t: String, a: String = "A") = Song(t, t, a, "", null, 1, 1)
+        assertEquals(listOf("Song", "Other", "Song - B side"), oneOfEach(listOf(s("Song"), s("Song (Remastered 2011)"), s("Song - 2011 Remaster"), s("Other"), s("Song - B side"))).map { it.title }); assertEquals(2, oneOfEach(listOf(s("(I)"), s("(J)"))).size)
+    }
     @Test fun howLongAgo() {
         val now = java.time.Instant.parse("2026-12-29T12:00:00Z")
         assertEquals(28, daysSince("2026-12-01T10:00:00.123+00:00", now)); assertEquals(null, daysSince("", now)); assertEquals(null, daysSince("0001-01-01T00:00:00Z", now))

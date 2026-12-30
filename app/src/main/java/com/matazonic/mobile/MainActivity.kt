@@ -111,6 +111,9 @@ sealed interface Page {
     /** The rules of a playlist that fills itself, or a new one when there's no id. */
     data class SmartEdit(val id: String?, val title: String) : Page
     data object KeepSettings : Page
+    data object Journey : Page
+    data object Discovery : Page
+    data object Widgets : Page
     data class Discography(val id: String, val name: String) : Page
 }
 
@@ -126,6 +129,8 @@ class Nav {
     var review by mutableStateOf<Int?>(null)
     var musicReview by mutableStateOf<Int?>(null)
     val libraryTab = mutableIntStateOf(0)
+    /** Searching by what music sounds like, rather than by name. */
+    var describe by mutableStateOf(false)
 
     fun go(p: Page) { if (pages.lastOrNull() != p) pages.add(p) }
     fun back() { pages.removeLastOrNull() ?: run { tab = Tab.Home } }
@@ -164,7 +169,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStart() { super.onStart(); visible = true; Session.tryHome(); if (Player.controller != null) Handoff.look() }
-    override fun onStop() { visible = false; super.onStop() }
+    override fun onStop() { visible = false; Widget.refresh(); super.onStop() }
 }
 
 @Composable
@@ -210,7 +215,19 @@ private fun Shell(nav: Nav) {
     }
     BackHandler(nav.pages.isNotEmpty() || nav.tab != Tab.Home) { nav.back() }
     val holder = rememberSaveableStateHolder()
-    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+    // On its side, or on a tablet, the tabs go down the edge so the screen isn't squashed.
+    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+    val tabs: @Composable (Tab, androidx.compose.ui.graphics.vector.ImageVector, Modifier) -> Unit = { t, i, m ->
+                val on = nav.tab == t
+                Column(
+                    m.height(if (Layout.tabNames) 54.dp else 48.dp).clip(RoundedCornerShape(18.dp)).semantics { selected = on; contentDescription = t.name }.clickable(role = Role.Tab) { nav.tab(t) },
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                ) { Ico(i, if (Layout.tabNames) 22.dp else 26.dp, if (on) Accent2 else Muted); if (Layout.tabNames) Txt(t.name, 11.sp, 700, if (on) Accent2 else Muted) }
+    }
+    val all = listOf(Tab.Home to Ic.home, Tab.Search to Ic.search, Tab.Library to Ic.library, Tab.Downloads to Ic.download)
+    Row(Modifier.fillMaxSize().systemBarsPadding().displayCutoutPadding()) {
+        if (wide) Column(Modifier.width(92.dp).fillMaxHeight().padding(horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) { all.forEach { (t, i) -> tabs(t, i, Modifier.fillMaxWidth()) } }
+        Column(Modifier.weight(1f).fillMaxHeight()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val page = nav.pages.lastOrNull()
             holder.SaveableStateProvider("${nav.tab}/${nav.pages.size}/$page/${nav.books}") { if (page != null) PageContent(page, nav) else when (nav.tab) {
@@ -220,15 +237,8 @@ private fun Shell(nav: Nav) {
                 Tab.Downloads -> DownloadsScreen(nav)
             } }
         }
-        MiniPlayer { nav.playerOpen = true }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-            listOf(Tab.Home to Ic.home, Tab.Search to Ic.search, Tab.Library to Ic.library, Tab.Downloads to Ic.download).forEach { (t, i) ->
-                val on = nav.tab == t
-                Column(
-                    Modifier.weight(1f).height(if (Layout.tabNames) 54.dp else 48.dp).clip(RoundedCornerShape(18.dp)).semantics { selected = on; contentDescription = t.name }.clickable(role = Role.Tab) { nav.tab(t) },
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-                ) { Ico(i, if (Layout.tabNames) 22.dp else 26.dp, if (on) Accent2 else Muted); if (Layout.tabNames) Txt(t.name, 11.sp, 700, if (on) Accent2 else Muted) }
-            }
+            MiniPlayer { nav.playerOpen = true }
+            if (wide) Spacer(Modifier.height(8.dp)) else Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) { all.forEach { (t, i) -> tabs(t, i, Modifier.weight(1f)) } }
         }
     }
     nav.review?.let { YearReviewScreen(it) { nav.review = null } }
@@ -271,6 +281,9 @@ private fun PageContent(p: Page, nav: Nav) = when (p) {
     Page.Import -> ImportScreen(nav)
     Page.Forgotten -> ForgottenScreen(nav)
     Page.KeepSettings -> KeepScreen(nav)
+    Page.Journey -> JourneyScreen(nav)
+    Page.Discovery -> DiscoveryScreen(nav)
+    Page.Widgets -> WidgetsScreen(nav)
     is Page.SmartEdit -> SmartScreen(p.id, p.title, nav)
     is Page.Discography -> DiscographyScreen(p.id, p.name, nav)
 }

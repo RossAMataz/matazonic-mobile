@@ -24,8 +24,8 @@ android {
         applicationId = "com.matazonic.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "0.16.0"
+        versionCode = 31
+        versionName = "0.17.0"
     }
     flavorDimensions += "edition"
     productFlavors {
@@ -82,7 +82,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     testOptions { unitTests.isReturnDefaultValues = true; unitTests.isIncludeAndroidResources = true
-        unitTests.all { it.systemProperty("roborazzi.test.record", "true"); it.maxHeapSize = "2g"; it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } } }
+        unitTests.all { it.systemProperty("roborazzi.test.record", "true"); it.maxHeapSize = "2g"; it.setForkEvery(1L); it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } } }
     buildFeatures { compose = true; buildConfig = true }
 }
 

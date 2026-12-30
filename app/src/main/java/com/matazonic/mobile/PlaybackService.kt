@@ -217,6 +217,7 @@ class PlaybackService : MediaLibraryService() {
                 "unplug" -> exo.setHandleAudioBecomingNoisy(prefs.pauseUnplugged)
                 "bookSpeed", "musicSpeed", "musicPitch", "skipSilence", "replayGain", "rgPreamp", "rgFallback" -> applyItem()
                 in soundKeys -> applySound()
+                "blend", "fade" -> { if (!tailOn) dropTail(); mixFor = null; listenAhead(); handler.removeCallbacks(tick); handler.post(tick) }
             }
         }
     }
@@ -325,23 +326,24 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun build(): ExoPlayer {
-        val direct = prefs.bitPerfect
-        val hiRes = prefs.hiRes && !direct
-        val http = OkHttpDataSource.Factory(Subsonic.http)
-        val source = DataSource.Factory {
-            val cached = runCatching { StreamCache.open() }.getOrNull()?.let { c ->
-                CacheDataSource.Factory().setCache(c).setUpstreamDataSourceFactory(http).setCacheKeyFactory { StreamCache.key(it.uri) }.setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR).createDataSource()
-            }
-            PickSource(cached, DefaultDataSource(this, http.createDataSource()))
+    private fun sources() = OkHttpDataSource.Factory(Subsonic.http).let { http -> DataSource.Factory {
+        val cached = runCatching { StreamCache.open() }.getOrNull()?.let { c ->
+            CacheDataSource.Factory().setCache(c).setUpstreamDataSourceFactory(http).setCacheKeyFactory { StreamCache.key(it.uri) }.setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR).createDataSource()
         }
-        val renderers = object : DefaultRenderersFactory(this) {
+        PickSource(cached, DefaultDataSource(this, http.createDataSource()))
+    } }
+    private fun renderers(fx: EffectsProcessor): DefaultRenderersFactory {
+        val hiRes = prefs.hiRes && !prefs.bitPerfect
+        return object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                DefaultAudioSink.Builder(context).setEnableFloatOutput(hiRes).setEnableAudioTrackPlaybackParams(hiRes).setAudioProcessors(arrayOf(effects)).build()
+                DefaultAudioSink.Builder(context).setEnableFloatOutput(hiRes).setEnableAudioTrackPlaybackParams(hiRes).setAudioProcessors(arrayOf(fx)).build()
         }
+    }
+
+    private fun build(): ExoPlayer {
         val ms = prefs.buffer.coerceIn(15, 300) * 1000
-        val p = ExoPlayer.Builder(this, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(source))
+        val p = ExoPlayer.Builder(this, renderers(effects))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(sources()))
             // Capped at 64 MB, so a long buffer of hi-res music can't run the phone out of memory.
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(ms, ms, 1500, 3000).setTargetBufferBytes(64 * 1024 * 1024).build())
             .setAudioAttributes(attributes, !prefs.mixWithOthers)
@@ -350,9 +352,10 @@ class PlaybackService : MediaLibraryService() {
             .setSeekBackIncrementMs(prefs.skipBack * 1000L).setSeekForwardIncrementMs(prefs.skipForward * 1000L)
             .build()
         p.addListener(object : M3.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { applyItem(); refreshButtons() }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { if (!crossing) dropTail(); applyItem(); refreshButtons(); listenAhead() }
+            override fun onPlayWhenReadyChanged(on: Boolean, reason: Int) { if (tailOn) tail?.playWhenReady = on }
             override fun onShuffleModeEnabledChanged(on: Boolean) = refreshButtons()
-            override fun onPlayerError(e: androidx.media3.common.PlaybackException) = recover(p, e)
+            override fun onPlayerError(e: androidx.media3.common.PlaybackException) { dropTail(); recover(p, e) }
             override fun onPlaybackStateChanged(state: Int) { if (state == M3.STATE_READY) Sound.recovering = false }
             override fun onIsPlayingChanged(isPlaying: Boolean) { applyVolume(); if (isPlaying) { handler.removeCallbacks(tick); handler.post(tick) } }
         })
@@ -374,6 +377,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Some settings only take hold in a new player, so swap it without losing your place. */
     private fun rebuild() {
+        dropTail(); mixFor = null
         val old = exo
         val items = (0 until old.mediaItemCount).map(old::getMediaItemAt)
         val i = old.currentMediaItemIndex; val at = old.currentPosition; val play = old.playWhenReady
@@ -389,6 +393,7 @@ class PlaybackService : MediaLibraryService() {
     // ---------------------------------------------------------------- casting
     /** Hands the queue to a TV or speaker and stops the sound here. */
     fun castTo(d: CastDevice) {
+        dropTail()
         val from = deck
         // In the order it's really playing, so a shuffled queue carries on the same.
         val tl = from.currentTimeline
@@ -446,7 +451,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun applySound() {
-        effects.settings = if (prefs.bitPerfect) DspSettings() else Eq.settings(prefs)
+        effects.settings = if (prefs.bitPerfect) DspSettings() else Eq.settings(prefs); tailFx?.settings = effects.settings
         applyVolume()
     }
 
@@ -472,13 +477,15 @@ class PlaybackService : MediaLibraryService() {
         var v = gain * ramp
         val book = exo.currentMediaItem?.mediaId?.startsWith("abs:") == true
         val fade = prefs.fade * 1000f
-        if (fade > 0 && !book && exo.isPlaying) {
+        if (prefs.blend == "fade" && fade > 0 && !book && exo.isPlaying) {
             v *= (exo.currentPosition / fade).coerceIn(0f, 1f)
             val left = exo.duration - exo.currentPosition
             if (exo.duration > 0 && exo.hasNextMediaItem()) v *= (left / fade).coerceIn(0f, 1f)
         }
         val sleep = Player.sleepAt
-        if (sleep != null && prefs.sleepFade) v *= ((sleep - System.currentTimeMillis()) / 30_000f).coerceIn(0f, 1f)
+        val doze = if (sleep != null && prefs.sleepFade) ((sleep - System.currentTimeMillis()) / 30_000f).coerceIn(0f, 1f) else 1f
+        v *= doze
+        if (tailOn) { val (going, coming) = Mixing.levels(mixPart()); v *= coming; tail?.volume = (tailGain * ramp * doze * going).coerceIn(0f, 1f) }
         exo.volume = v.coerceIn(0f, 1f)
     }
 
@@ -486,8 +493,76 @@ class PlaybackService : MediaLibraryService() {
         override fun run() {
             if (ramp != rampTo) ramp = if (rampTo > ramp) min(rampTo, ramp + 0.12f) else (ramp - 0.12f).coerceAtLeast(rampTo)
             if (rampTo == 0f && (ramp == 0f || !exo.isPlaying)) { exo.pause(); rampTo = 1f; ramp = 1f }
+            val soon = if (cast == null) mixTick() else 500L
             applyVolume()
-            if (exo.isPlaying) handler.postDelayed(this, if (ramp != rampTo) 30 else if (prefs.fade > 0 || Player.sleepAt != null) 60 else 500)
+            if (exo.isPlaying || tailOn) handler.postDelayed(this, min(soon, if (ramp != rampTo) 30L else if (prefs.blend == "fade" || Player.sleepAt != null) 60L else 500L))
+        }
+    }
+
+    // ---------------------------------------------------------------- one song over the next
+    // The player can only do one song at a time, so the end of the old one is handed to a second player while the main one moves on.
+    private var tail: ExoPlayer? = null
+    private var tailFx: EffectsProcessor? = null
+    private var tailGain = 1f
+    /** True while both can be heard. */
+    private var tailOn = false
+    internal val overlapping get() = tailOn
+    /** True for the moment the main player is being moved on by us, rather than by you. */
+    private var crossing = false
+    private var mix: MixPlan? = null
+    private var mixFor: String? = null
+    private var ahead: kotlinx.coroutines.Job? = null
+
+    private fun dropTail() { val t = tail; tail = null; tailFx = null; if (tailOn) { tailOn = false; if (this::exo.isInitialized) applyVolume() }; t?.release() }
+    private fun mixPart(): Float { val t = tail ?: return 1f; val m = mix ?: return 1f; return (t.currentPosition - m.at) / m.length.toFloat() }
+
+    /** Automix needs to know how these songs begin and end. */
+    private fun listenAhead() {
+        ahead?.cancel()
+        if (prefs.blend != "auto" || inBook()) return
+        val now = exo.currentMediaItem?.mediaId; val next = exo.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let { exo.getMediaItemAt(it).mediaId }
+        ahead = scope.launch { listOfNotNull(now, next).mapNotNull(Player::song).forEach { runCatching { Waves.of(it) } } }
+    }
+
+    private fun planMix(): MixPlan? {
+        val item = exo.currentMediaItem ?: return null; val n = exo.nextMediaItemIndex
+        if (prefs.bitPerfect || inBook() || n == C.INDEX_UNSET || exo.repeatMode == M3.REPEAT_MODE_ONE || Player.sleepAtEnd) return null
+        val next = exo.getMediaItemAt(n)
+        if (bookOf(next.mediaId) != null) return null
+        // An album in order is meant to run straight on.
+        val album = item.mediaMetadata.albumTitle?.toString()
+        if (!exo.shuffleModeEnabled && n == exo.currentMediaItemIndex + 1 && !album.isNullOrBlank() && album == next.mediaMetadata.albumTitle?.toString()) return null
+        return Mixing.plan(prefs.blend, prefs.fade.takeIf { it > 0 } ?: 6, exo.duration, Waves.saved(item.mediaId), Waves.saved(next.mediaId))
+    }
+
+    /** Looks after the overlap, and says how soon it needs looking at again. */
+    private fun mixTick(): Long {
+        if (tailOn) { val t = tail; if (t == null || mixPart() >= 1f || t.playbackState == M3.STATE_ENDED || t.playerError != null) dropTail(); return if (tailOn) 30 else 500 }
+        if (prefs.blend != "cross" && prefs.blend != "auto") return 500
+        val long = exo.duration; val at = exo.currentPosition
+        if (long <= 0 || !exo.isPlaying) return 500
+        // Decided close to the end, by when the shape of the song is known and the queue has settled.
+        if (long - at > 45_000) return 500
+        val key = "${exo.currentMediaItemIndex}:${exo.currentMediaItem?.mediaId}>${exo.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let { exo.getMediaItemAt(it).mediaId }}:$long:${Player.sleepAtEnd}:${exo.repeatMode}"
+        if (key != mixFor) { dropTail(); mixFor = key; mix = planMix() }
+        val m = mix ?: return 500
+        val wait = ((m.at - at) / exo.playbackParameters.speed).toLong()
+        if (wait > 9_000) return min(500L, wait - 9_000)
+        // Too late, usually because you moved past it. The songs just follow on this time.
+        if (wait < -150) { dropTail(); mix = null; return 500 }
+        val t = tail ?: startTail(m).also { tail = it }
+        if (wait > 0) return min(wait, 500L).coerceAtLeast(5)
+        if (t.playbackState != M3.STATE_READY) return 10
+        tailGain = gain; t.volume = (gain * ramp).coerceIn(0f, 1f); t.playbackParameters = exo.playbackParameters; t.play()
+        tailOn = true; crossing = true
+        try { exo.seekToNextMediaItem() } finally { crossing = false }
+        return 10
+    }
+
+    private fun startTail(m: MixPlan): ExoPlayer {
+        val fx = EffectsProcessor().also { it.settings = effects.settings; tailFx = it }
+        return ExoPlayer.Builder(this, renderers(fx)).setMediaSourceFactory(DefaultMediaSourceFactory(sources())).setAudioAttributes(attributes, false).setWakeMode(C.WAKE_MODE_NETWORK).build().apply {
+            volume = 0f; exo.currentMediaItem?.let { setMediaItem(it, m.at) }; prepare()
         }
     }
 
@@ -565,7 +640,7 @@ class PlaybackService : MediaLibraryService() {
         prefs.unlisten(prefListener)
         letGo(tellThem = false); live = null; scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         handler.removeCallbacksAndMessages(null)
-        session?.release(); exo.release()
+        dropTail(); session?.release(); exo.release()
         session = null
         StreamCache.close()
         super.onDestroy()

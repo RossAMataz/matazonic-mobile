@@ -139,7 +139,9 @@ fun PlayerScreen(nav: Nav) {
         val t = drift(style != "off" && Player.isPlaying)
         AsyncImage(Player.artUri, null, Modifier.fillMaxWidth().fillMaxHeight(0.7f).graphicsLayer { val k = if (style == "off") 1f else 1.15f; scaleX = k; scaleY = k; translationX = size.width * 0.06f * kotlin.math.sin(t.floatValue / 6f) }, contentScale = ContentScale.Crop, alpha = 0.28f)
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Look.solid.copy(alpha = 0.35f), 0.62f to Look.solid.copy(alpha = 0.94f), 0.7f to Look.solid)))
-        Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 24.dp)) {
+        BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().displayCutoutPadding().padding(horizontal = 24.dp)) {
+            val beside = maxWidth > maxHeight && maxWidth >= 560.dp; val short = maxHeight < 420.dp
+            val top: @Composable () -> Unit = {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.offset(x = (-12).dp)) { IcoBtn(Ic.down, "Close the player", 26.dp) { nav.playerOpen = false } }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -148,7 +150,9 @@ fun PlayerScreen(nav: Nav) {
                 }
                 Box(Modifier.offset(x = 12.dp)) { if (book) IcoBtn(Ic.bookmark, "Add a bookmark") { Background.run(null) { Player.toast = Books.addBookmark(); pageCache.remove("b-marks") } } else IcoBtn(Ic.more, "More") { menuFor = Player.current } }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            }
+            val picture: @Composable (Modifier) -> Unit = { m ->
+            BoxWithConstraints(m, contentAlignment = Alignment.Center) {
                 val side = minOf(maxWidth, maxHeight - 24.dp).coerceAtLeast(80.dp)
                 val swipe = Modifier.pointerInput(book) {
                     var total = 0f
@@ -157,9 +161,11 @@ fun PlayerScreen(nav: Nav) {
                 if (style == "off") Cover(Player.artUri, side, 24.dp, swipe) else MovingCover(Player.artUri, side, 24.dp, t, style, swipe)
                 if (Layout.badges && !book) Player.tier?.let { Box(Modifier.size(side), contentAlignment = Alignment.BottomEnd) { QualityBadge(it, 60.dp, Modifier.padding(end = 14.dp, bottom = 14.dp)) } }
             }
+            }
+            val rest: @Composable ColumnScope.() -> Unit = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Txt(Player.title, 24.sp, 800, lines = 2)
+                    Txt(Player.title, if (short) 20.sp else 24.sp, 800, lines = if (short) 1 else 2)
                     Txt(if (book) bookLine() else Player.artist, 16.sp, color = Muted, modifier = Modifier.padding(top = 3.dp))
                 }
                 if (!book) Player.current?.let { s -> IcoBtn(if (s.loved) Ic.heartOn else Ic.heart, if (s.loved) "Remove from favourites" else "Add to favourites", 27.dp, if (s.loved) Accent else Ink) { Player.toggleStar(s) } }
@@ -200,6 +206,11 @@ fun PlayerScreen(nav: Nav) {
                     Row { CastButton { panel = Panel.Cast }; IcoBtn(Ic.lyrics, "Lyrics", 21.dp, Muted) { panel = Panel.Lyrics }; IcoBtn(Ic.queue, "Queue", 21.dp, Muted) { panel = Panel.Queue } }
                 }
             }
+            }
+            if (beside) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
+                picture(Modifier.weight(0.85f).fillMaxHeight())
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Center) { top(); if (!short) Spacer(Modifier.height(20.dp)); rest() }
+            } else Column(Modifier.fillMaxSize()) { top(); picture(Modifier.weight(1f).fillMaxWidth()); rest() }
         }
     }
     val close = { panel = Panel.None }

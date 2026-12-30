@@ -106,6 +106,8 @@ class Prefs(context: Context) {
     var replayGain: String get() = str("replayGain", "off"); set(v) = put("replayGain", v)
     var rgPreamp: Int get() = sp.getInt("rgPreamp", 0); set(v) = put("rgPreamp", v)
     var rgFallback: Int get() = sp.getInt("rgFallback", 0); set(v) = put("rgFallback", v)
+    /** Between songs: "off", "fade" (one after the other), "cross" (over each other) or "auto" (over each other, by ear). */
+    var blend: String get() = str("blend", if (fade > 0) "fade" else "off"); set(v) = put("blend", v)
     /** Seconds to fade out and in between songs. */
     var fade: Int get() = sp.getInt("fade", 0); set(v) = put("fade", v)
     var fadePause: Boolean get() = sp.getBoolean("fadePause", false); set(v) = put("fadePause", v)
@@ -192,6 +194,20 @@ class Prefs(context: Context) {
     var lastProblem: String get() = str("problem"); set(v) = put("problem", v)
     var savedQueue: String get() = str("queue"); set(v) = put("queue", v)
 
+    // ------------------------------------------------------------ discovery
+    /** AudioMuse's address, a second one for outside, and the token that lets the app in. */
+    var museServer: String get() = str("museServer"); set(v) = put("museServer", v)
+    var museAway: String get() = str("museAway"); set(v) = put("museAway", v)
+    var museToken: String get() = str("museToken"); set(v) = put("museToken", v)
+    /** Radios and mixes change with what you skip and heart. */
+    var smartQueue: Boolean get() = sp.getBoolean("smartQueue", true); set(v) = put("smartQueue", v)
+
+    /** How a widget looks: its own look, or the last one chosen for one that's never been set up. */
+    var widgetLook: WidgetLook get() = WidgetLook.of(str("widgetLook")); set(v) = put("widgetLook", v.toJson())
+    fun widget(id: Int): WidgetLook = str("widget:$id").let { if (it.isBlank()) widgetLook.also { l -> setWidget(id, l) } else WidgetLook.of(it) }
+    fun setWidget(id: Int, l: WidgetLook) = put("widget:$id", l.toJson())
+    fun dropWidget(id: Int) = sp.edit().remove("widget:$id").apply()
+
     /** Fixed per install, so artwork links stay the same and the picture cache works. */
     val salt: String
         get() = str("salt").ifBlank { UUID.randomUUID().toString().replace("-", "").take(12).also { put("salt", it) } }
@@ -201,14 +217,14 @@ class Prefs(context: Context) {
 
     /** Settings and layout for a backup file: never addresses, logins or the queue. */
     fun export(): JSONObject = JSONObject().apply {
-        sp.all.forEach { (k, v) -> if (k !in personal) when (v) { is Boolean -> put(k, "b:$v"); is Int -> put(k, "i:$v"); is Float -> put(k, "f:$v"); is String -> put(k, "s:$v") } }
+        sp.all.forEach { (k, v) -> if (k !in personal && !k.startsWith("widget:")) when (v) { is Boolean -> put(k, "b:$v"); is Int -> put(k, "i:$v"); is Float -> put(k, "f:$v"); is String -> put(k, "s:$v") } }
     }
 
     fun import(o: JSONObject): Int {
         val e = sp.edit(); var n = 0
         o.keys().forEach { k ->
             val v = o.optString(k); val x = v.drop(2)
-            if (k !in personal) when (v.take(2)) {
+            if (k !in personal && !k.startsWith("widget:")) when (v.take(2)) {
                 "b:" -> { e.putBoolean(k, x == "true"); n++ }
                 "i:" -> x.toIntOrNull()?.let { e.putInt(k, it); n++ }
                 "f:" -> x.toFloatOrNull()?.let { e.putFloat(k, it); n++ }
@@ -222,10 +238,10 @@ class Prefs(context: Context) {
     fun listen(l: SharedPreferences.OnSharedPreferenceChangeListener) = sp.registerOnSharedPreferenceChangeListener(l)
     fun unlisten(l: SharedPreferences.OnSharedPreferenceChangeListener) = sp.unregisterOnSharedPreferenceChangeListener(l)
 
-    fun signOut() = sp.edit().remove("password").remove("user").remove("absToken").remove("absRefresh").remove("absUser").remove("libraries").remove("queue").remove("book").remove("bookPlaces").remove("lastBook").remove("recents").remove("away").remove("handoffNo").remove("keepAt").apply()
+    fun signOut() = sp.edit().remove("museServer").remove("museAway").remove("museToken").remove("password").remove("user").remove("absToken").remove("absRefresh").remove("absUser").remove("libraries").remove("queue").remove("book").remove("bookPlaces").remove("lastBook").remove("recents").remove("away").remove("handoffNo").remove("keepAt").apply()
 
     private companion object {
-        val personal = setOf("server", "away", "user", "password", "absServer", "absUser", "absToken", "absRefresh", "salt", "queue", "book", "bookPlaces", "lastBook", "problem", "castTvs", "recents", "libraries", "picture", "askedNotify", "offline", "seriesListen", "keepLists", "keepAt", "handoffNo")
+        val personal = setOf("museServer", "museAway", "museToken", "server", "away", "user", "password", "absServer", "absUser", "absToken", "absRefresh", "salt", "queue", "book", "bookPlaces", "lastBook", "problem", "castTvs", "recents", "libraries", "picture", "askedNotify", "offline", "seriesListen", "keepLists", "keepAt", "handoffNo")
     }
 }
 
@@ -262,7 +278,7 @@ object Session {
             })
         }
     }
-    fun tryHome() { api?.takeIf { it.usingAway }?.let { a -> MainScope().launch { a.preferHome() } } }
+    fun tryHome() { Muse.retry(); api?.takeIf { it.usingAway }?.let { a -> MainScope().launch { a.preferHome() } } }
     fun refresh() {
         Stars.changed.clear()
         api = if (prefs.signedIn) Subsonic(prefs.server, prefs.user, prefs.password, prefs.awayServer, prefs.salt) else null

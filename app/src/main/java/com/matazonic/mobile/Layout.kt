@@ -30,6 +30,9 @@ enum class Kind(val label: String, val needs: Need = Need.None, val row: Boolean
     TopAlbums("Top 5 albums", tile = false),
     Forgotten("Forgotten music"),
     MusicYear("Your year in music", tile = false),
+    Discover("Discover", tile = false),
+    Journey("Sonic journey", row = false),
+    MadeForYou("Made for you", row = false),
 
     BookContinue("Carry on listening", tile = false, books = true),
     BookShortcuts("Shortcuts", tile = false, books = true),
@@ -89,7 +92,7 @@ object Layout {
     /** Width of the covers in the sideways rows. */
     val coverDp: Int get() = when (cover) { "small" -> 104; "large" -> 172; else -> 132 }
 
-    fun musicDefault() = listOf(Kind.Shortcuts, Kind.MusicYear, Kind.Mixes, Kind.Newest, Kind.Recent, Kind.Frequent, Kind.Random, Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten).map { RowSpec(it.name, Source(it)) } +
+    fun musicDefault() = listOf(Kind.Shortcuts, Kind.Discover, Kind.MusicYear, Kind.Mixes, Kind.Newest, Kind.Recent, Kind.Frequent, Kind.Random, Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten).map { RowSpec(it.name, Source(it)) } +
         listOf(Kind.FavAlbums, Kind.Playlists).map { RowSpec(it.name, Source(it), on = false) }
 
     fun booksDefault() = listOf(Kind.BookContinue, Kind.BookShortcuts, Kind.BookStats, Kind.BookGoing, Kind.BookNewest, Kind.BookPopular).map { RowSpec(it.name, Source(it)) } +
@@ -109,13 +112,13 @@ object Layout {
             val year = if (mine.any { it.source.kind == Kind.MusicYear }) mine else mine.toMutableList().apply { add(indexOfFirst { it.source.kind == Kind.Shortcuts } + 1, RowSpec(Kind.MusicYear.name, Source(Kind.MusicYear))) }
             if (p.layoutVersion >= 4) year.also { p.musicRows = encode(it) }
             else (year + (if (p.layoutVersion >= 3) listOf(Kind.Forgotten) else listOf(Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten)).filter { k -> mine.none { it.source.kind == k } }.map { RowSpec(it.name, Source(it)) }).also { p.musicRows = encode(it) }
-        } ?: musicDefault()
+        }?.let { mine -> if (p.layoutVersion >= 6 || mine.any { it.source.kind == Kind.Discover }) mine else mine.toMutableList().apply { add(indexOfFirst { it.source.kind == Kind.Shortcuts } + 1, RowSpec(Kind.Discover.name, Source(Kind.Discover))) }.also { p.musicRows = encode(it) } } ?: musicDefault()
         books = decode(p.bookRows)?.let { mine ->
             // A layout saved before this row existed gets it once, under the shortcuts. Removing it afterwards sticks.
             if (p.layoutVersion >= 1 || mine.any { it.source.kind == Kind.BookStats }) mine
             else mine.toMutableList().apply { add(indexOfFirst { it.source.kind == Kind.BookShortcuts } + 1, RowSpec(Kind.BookStats.name, Source(Kind.BookStats))) }.also { p.bookRows = encode(it) }
         }?.let { mine -> if (p.layoutVersion >= 2) mine else withPopular(mine).also { p.bookRows = encode(it) } } ?: booksDefault()
-        p.layoutVersion = 5
+        p.layoutVersion = 6
         tiles = runCatching { JSONArray(p.shortcuts).objects().mapNotNull(Source::of) }.getOrNull()?.takeIf { it.isNotEmpty() }
         recentTiles = p.shortcutsShow == "recent"
         chips = p.libraryChips; tileCount = p.shortcutCount; cover = p.coverSize; columns = p.gridColumns; bookColumns = p.bookColumns; tabNames = p.tabNames
@@ -163,6 +166,8 @@ fun Nav.open(s: Source, title: String = s.title) {
         Kind.Favourites -> go(Page.Favourites)
         Kind.Forgotten -> go(Page.Forgotten)
         Kind.MusicYear -> musicReview = reviewYear()
+        Kind.Journey -> go(Page.Journey)
+        Kind.MadeForYou -> madeForYou()
         Kind.Newest -> go(Page.Albums(title, "newest"))
         Kind.Recent -> go(Page.Albums(title, "recent"))
         Kind.Frequent, Kind.TopAlbums -> go(Page.Albums(title, "frequent"))
@@ -174,8 +179,8 @@ fun Nav.open(s: Source, title: String = s.title) {
         Kind.Decade -> go(Page.Albums(title, "byYear", from = s.arg.toInt()))
         Kind.Library -> go(Page.Albums(title, "alphabeticalByName", s.arg))
         Kind.Playlist -> go(Page.PlaylistPage(s.arg, s.argName))
-        Kind.ArtistMix -> Player.playFrom(message = "Mixing ${s.argName}…") { it.artistRadio(Artist(s.arg, s.argName, null, 0)) }
-        Kind.GenreMix -> Player.playFrom(message = "Mixing ${s.argName}…") { it.randomSongs(100, null, s.arg) }
+        Kind.ArtistMix -> Player.playFrom(message = "Mixing ${s.argName}…", chosen = true) { it.artistRadio(Artist(s.arg, s.argName, null, 0)) }
+        Kind.GenreMix -> Player.playFrom(message = "Mixing ${s.argName}…", chosen = true) { it.randomSongs(100, null, s.arg) }
         Kind.Shuffle -> Player.playFrom(message = "Shuffling your library…") { a -> Music(a) { Session.prefs.libraries }.randomSongs(200) }
         Kind.Downloads -> tab(Tab.Downloads)
         else -> Unit
@@ -185,6 +190,8 @@ fun Nav.open(s: Source, title: String = s.title) {
 fun tileArt(s: Source): Any = when (s.kind) {
     Kind.Favourites -> R.drawable.mix_rock
     Kind.Forgotten -> R.drawable.mix_jazz
+    Kind.Journey -> R.drawable.mix_ambient
+    Kind.MadeForYou -> R.drawable.mix_soul
     Kind.Shuffle -> R.drawable.mix_disco
     Kind.Frequent -> R.drawable.mix_nownum
     Kind.Playlists, Kind.Playlist -> R.drawable.mix_indie

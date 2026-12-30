@@ -1,0 +1,4 @@
+New
+- The Mixtape widget's counter now ticks along with the song, every second
+Fixed
+- The artist was missing from the Mixtape widget on some phones

@@ -179,6 +179,7 @@ object Ic {
     val star = icon("M12 2.8l2.85 5.9l6.45.9l-4.7 4.5l1.15 6.4L12 17.4l-5.75 3.1l1.15-6.4l-4.7-4.5l6.45-.9z", true)
     val minus = icon("M5 12h14")
     val plus = icon("M12 5v14M5 12h14")
+    val path = icon("M5 17a2 2 0 1 0 0 4a2 2 0 0 0 0-4zM19 3a2 2 0 1 0 0 4a2 2 0 0 0 0-4zM7 19h8a3.5 3.5 0 0 0 0-7H9a3.5 3.5 0 0 1 0-7h8")
 }
 
 @Composable

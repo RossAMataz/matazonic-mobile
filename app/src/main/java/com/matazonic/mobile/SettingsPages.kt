@@ -76,7 +76,7 @@ fun <T> bind(p: KMutableProperty0<T>): MutableState<T> {
 }
 
 @Composable
-private fun SettingsPage(title: String, nav: Nav, content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxSize().imePadding()) {
+internal fun SettingsPage(title: String, nav: Nav, content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxSize().imePadding()) {
     TopBar(title, nav)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp), content = content)
 }
@@ -91,7 +91,7 @@ fun LinkRow(t: String, sub: String? = null, end: String? = null, onClick: () -> 
 }
 
 @Composable
-private fun Hint(t: String) = Txt(t, 13.sp, color = Muted, lines = 6, modifier = Modifier.padding(vertical = 8.dp))
+internal fun Hint(t: String) = Txt(t, 13.sp, color = Muted, lines = 6, modifier = Modifier.padding(vertical = 8.dp))
 
 @Composable
 fun <T> Choice(name: String, value: T, options: List<Pair<T, String>>, note: String? = null, pick: (T) -> Unit) {
@@ -104,7 +104,7 @@ fun <T> Choice(name: String, value: T, options: List<Pair<T, String>>, note: Str
 }
 
 @Composable
-private fun Level(name: String, value: Int, range: IntRange, show: (Int) -> String, note: String? = null, normal: Int = 0, change: (Int) -> Unit) = Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+internal fun Level(name: String, value: Int, range: IntRange, show: (Int) -> String, note: String? = null, normal: Int = 0, change: (Int) -> Unit) = Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
     Row { Txt(name, 15.sp, 600, modifier = Modifier.weight(1f)); Txt(show(value), 14.sp, 700, Hl) }
     note?.let { Txt(it, 13.sp, color = Muted, lines = 3) }
     Slider(
@@ -135,7 +135,9 @@ fun SettingsScreen(nav: Nav) = SettingsPage("Settings", nav) {
     Section(null) { MenuRow(Ic.palette, "Themes", Session.prefs.theme) { nav.go(Page.Themes) } }
     Section(null) {
         MenuRow(Ic.rows, "Layout", "Home screen rows, shortcuts and sizes") { nav.go(Page.Rows) }
+        MenuRow(Ic.tv, "Widgets", "Styles and sizes for your home screen") { nav.go(Page.Widgets) }
         MenuRow(Ic.sound, "Audio", "Equaliser, tone, levelling and output") { nav.go(Page.Audio) }
+        MenuRow(Ic.path, "Discovery", if (Muse.on) "AudioMuse is connected" else "Sound-alikes, journeys and the learning queue") { nav.go(Page.Discovery) }
         MenuRow(Ic.play, "Playback", "Queue, player and audiobook options") { nav.go(Page.Playing) }
     }
     Section(null) {
@@ -356,7 +358,10 @@ fun AudioScreen(nav: Nav) = SettingsPage("Audio", nav) {
             var night by bind(p::nightMode); Toggle("Night mode", night, "Turns loud parts down and quiet parts up") { night = it }
         }
         Section("Between songs") {
-            var f by bind(p::fade); Level("Fade out and in", f, 0..12, { if (it == 0) "Off" else "$it s" }, "Off plays albums with no gaps") { f = it }
+            var how by bind(p::blend); var f by bind(p::fade)
+            Choice("How songs join", how, listOf("off" to "No gap", "fade" to "Fade out and in", "cross" to "Crossfade", "auto" to "Automix"), when (how) { "auto" -> "Listens for each song's ending and overlaps them to suit"; "cross" -> "Overlaps every song by the same amount"; else -> "Albums played in order never overlap" }) { how = it; if (it != "off" && f == 0) f = 6 }
+            if (how == "fade" || how == "cross") Level("Length", f.coerceAtLeast(1), 1..12, { "$it s" }) { f = it }
+            if ((how == "cross" || how == "auto") && direct) Hint("Bit-perfect USB is on, so songs won't overlap.")
             var sil by bind(p::skipSilence); Choice("Skip silence", sil, listOf("off" to "Off", "books" to "Audiobooks only", "all" to "Everything")) { sil = it }
             var fp by bind(p::fadePause); Toggle("Fade when pausing", fp) { fp = it }
         }
@@ -381,7 +386,7 @@ fun AudioScreen(nav: Nav) = SettingsPage("Audio", nav) {
     if (reset) Confirm("Reset audio settings?", "Everything on this page and the equaliser goes back to normal. Your saved presets stay.", "Reset", onNo = { reset = false }) {
         p.apply {
             eqOn = false; eqPreset = "Flat"; eqGains = List(10) { 0f }; eqPreamp = 0; eqAutoRoom = true; headphoneOn = false; bass = 0; treble = 0; boost = 0; width = 100; crossfeed = 0; balance = 0; mono = false
-            nightMode = false; limiter = true; replayGain = "off"; rgPreamp = 0; rgFallback = 0; fade = 0; fadePause = false; skipSilence = "off"; musicSpeed = 100; musicPitch = 0
+            nightMode = false; limiter = true; replayGain = "off"; rgPreamp = 0; rgFallback = 0; fade = 0; blend = "off"; fadePause = false; skipSilence = "off"; musicSpeed = 100; musicPitch = 0
             qualityWifi = 0; qualityMobile = 0; hiRes = false; bitPerfect = false; buffer = 50; pauseUnplugged = true; mixWithOthers = false
         }
         round++; reset = false
@@ -576,7 +581,7 @@ fun AccountsScreen(nav: Nav) = SettingsPage("Accounts", nav) {
 }
 
 @Composable
-private fun Status(v: Int, which: String, check: suspend () -> String) {
+internal fun Status(v: Int, which: String, check: suspend () -> String) {
     val l = load("status:$which$v", check)
     // Always ask again rather than trusting last time's answer.
     Path("Status", if (l.error != null) l.error!! else l.value?.let { "Connected · ${it.replaceFirstChar(Char::uppercase)}" } ?: "Checking…")
@@ -759,6 +764,6 @@ fun AboutScreen(nav: Nav) = SettingsPage("About", nav) {
             Player.toast = "Copied"
         }
         if (BuildConfig.UPDATES) LinkRow("Source code on GitHub") { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/RossAMataz/matazonic-mobile"))) } }
-        Hint("Matazonic is free and open source under GPL-3.0. Built with AndroidX Media3, Jetpack Compose, OkHttp and Coil (Apache 2.0), and the Inter and Audiowide fonts (SIL OFL). Works with Navidrome and Audiobookshelf, but isn't made by them.")
+        Hint("Matazonic is free and open source under GPL-3.0. Built with AndroidX Media3, Jetpack Compose, OkHttp and Coil (Apache 2.0), and the Inter, Audiowide and Space Mono (SIL OFL) and Permanent Marker (Apache 2.0) fonts. Works with Navidrome and Audiobookshelf, but isn't made by them.")
     }
 }

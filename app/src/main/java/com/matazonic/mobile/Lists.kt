@@ -99,7 +99,8 @@ fun SongMenu(nav: Nav) {
         SheetRow(Ic.plus, "Add to playlist") { lists = true }
         if (Downloads.has(s.id)) SheetRow(Ic.close, "Remove download") { done { Downloads.remove(listOf(s.id)) } }
         else SheetRow(Ic.download, "Download") { done { Downloads.add(listOf(s)) } }
-        SheetRow(Ic.podcast, "Play songs like this") { done { Player.playFrom(message = "Finding similar songs…") { it.songRadio(s) } } }
+        SheetRow(Ic.podcast, "Play songs like this") { done { Player.playFrom(message = "Finding similar songs…", chosen = true) { it.songRadio(s) } } }
+        SheetRow(Ic.path, "Start a journey from here") { done { Trip.begin(s); nav.leavePlayer(); nav.go(Page.Journey) } }
         if (s.albumId.isNotBlank()) SheetRow(Ic.library, "Go to album") { done { nav.leavePlayer(); nav.go(Page.AlbumPage(s.albumId, s.album)) } }
         if (s.artistId.isNotBlank()) SheetRow(Ic.home, "Go to artist") { done { nav.leavePlayer(); nav.go(Page.ArtistPage(s.artistId, s.artist)) } }
     }
@@ -144,7 +145,7 @@ fun AlbumScreen(id: String, title: String, nav: Nav) {
     LaunchedEffect(l.value) { l.value?.let { (a, songs) -> Qualities.learn(a, songs); Qualities.save() } }
     Column { TopBar(title, nav); Loaded(l) { (a, songs) ->
         val info = listOfNotNull(a.artist, a.year.takeIf { it > 0 }?.toString()).joinToString(" · ")
-        SongPage(nav, a.name, info, api.coverUrl(a.coverArt, 800), songs, true, if (a.artistId.isBlank()) null else ({ nav.go(Page.ArtistPage(a.artistId, a.artist)) }), radio = { Player.playFrom(message = "Starting ${a.name} radio…") { it.albumRadio(a, songs) } })
+        SongPage(nav, a.name, info, api.coverUrl(a.coverArt, 800), songs, true, if (a.artistId.isBlank()) null else ({ nav.go(Page.ArtistPage(a.artistId, a.artist)) }), radio = { Player.playFrom(message = "Starting ${a.name} radio…", chosen = true) { it.albumRadio(a, songs) } })
     } }
 }
 
@@ -222,8 +223,10 @@ fun SearchScreen(nav: Nav) {
     var q by remember(nav.books) { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
         TabTitle("Search")
-        Box(Modifier.padding(horizontal = 16.dp)) { Field(if (nav.books) "Books, authors and podcasts" else "Songs, albums and artists", q) { q = it } }
-        if (nav.books) BookResults(q.trim(), nav) else MusicResults(q.trim(), nav)
+        val describe = !nav.books && nav.describe
+        if (!nav.books) Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Pill("By name", !describe) { nav.describe = false }; Pill("Describe it", describe) { nav.describe = true } }
+        Box(Modifier.padding(horizontal = 16.dp)) { Field(if (nav.books) "Books, authors and podcasts" else if (describe) "What should it sound like?" else "Songs, albums and artists", q) { q = it } }
+        if (nav.books) BookResults(q.trim(), nav) else if (describe) DescribeResults(q.trim(), nav) { q = it } else MusicResults(q.trim(), nav)
     }
 }
 
@@ -330,7 +333,7 @@ fun BookmarksScreen(nav: Nav) = Column {
 }
 
 // ---------------------------------------------------------------- downloads
-private fun count(n: Int) = if (n == 1) "1 song" else "$n songs"
+internal fun count(n: Int) = if (n == 1) "1 song" else "$n songs"
 
 @Composable
 fun SavedAlbumRow(a: SavedAlbum, nav: Nav) =

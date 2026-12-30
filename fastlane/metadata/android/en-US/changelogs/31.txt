@@ -1,0 +1,6 @@
+New
+- Describe what you want to hear, and take sonic journeys between songs (needs AudioMuse on your server)
+- Made for you: a mix around what you play most
+- Radios and mixes learn from your skips and hearts
+- Crossfade and automix
+- Landscape and tablet layouts
