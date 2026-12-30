@@ -39,6 +39,7 @@ These use made-up albums and accounts.
 - **Radio and forgotten music**: a radio from any song, album or artist, and a row of old favourites you haven't played for a while
 - **Waveform seek bar and moving artwork** in the player, both optional
 - **Discover**: search by description ("rainy day piano"), sonic journeys that glide from one song to another or towards a mood, and a mix made for you. The first two need [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI), a free program for your own server, connected in Settings → Discovery
+- **Hold an album or song** for everything you can do with it: play next, queue, playlist, download, radio and more
 - **A queue that learns**: radios and mixes change as you skip and heart. Songs you added yourself are never touched
 - **Crossfade and automix**: songs overlap by a set time, or by ear, following how each one ends. Albums still run straight on
 - **Landscape and tablet** layouts

@@ -58,6 +58,7 @@ data class Album(
     /** "Album", "EP", "Live" and so on, from the music files' tags. */
     val types: List<String> = emptyList(),
     val compilation: Boolean = false,
+    val starred: Boolean = false,
 )
 
 data class Song(
@@ -334,6 +335,8 @@ class Subsonic(
 
     suspend fun setRating(id: String, rating: Int) { call("setRating", listOf("id" to id, "rating" to rating.toString())) }
 
+    suspend fun starAlbum(id: String, on: Boolean) { call(if (on) "star" else "unstar", listOf("albumId" to id)) }
+
     suspend fun star(id: String, on: Boolean) { call(if (on) "star" else "unstar", listOf("id" to id)) }
 
     /** Songs like this one, by how they sound if AudioMuse is connected or otherwise by what Last.fm knows (set up in Navidrome); falls back to random songs from the same genre. */
@@ -586,6 +589,7 @@ private fun parseAlbum(o: JSONObject) = Album(
     genre = o.optString("genre"),
     types = o.optJSONArray("releaseTypes")?.let { a -> (0 until a.length()).map(a::optString) } ?: emptyList(),
     compilation = o.optBoolean("isCompilation"),
+    starred = o.has("starred"),
 )
 
 private fun parseSong(o: JSONObject) = Song(

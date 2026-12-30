@@ -137,7 +137,7 @@ private fun MusicRow(r: RowSpec, nav: Nav, music: Music, libs: List<Library>, se
             val a = Downloads.albums()
             if (a.isEmpty()) return
             RowHead(r.title) { nav.open(s) }
-            LazyRow(contentPadding = pad, horizontalArrangement = gap) { items(a, key = { it.key }) { x -> CoverCard(music.api.coverUrl(x.songs[0].coverArt), x.name, x.artist, w, badge = albumTier(x.songs).onCovers()) { nav.go(Page.DownloadedAlbum(x.key, x.name)) } } }
+            LazyRow(contentPadding = pad, horizontalArrangement = gap) { items(a, key = { it.key }) { x -> CoverCard(music.api.coverUrl(x.songs[0].coverArt), x.name, x.artist, w, onLong = { albumMenu = x.asAlbum() }, badge = albumTier(x.songs).onCovers()) { nav.go(Page.DownloadedAlbum(x.key, x.name)) } } }
         }
         Kind.TopSongs -> {
             val top = load("row:${s.kind}::$sel") { music.topSongs(5) }.value.orEmpty()
@@ -150,7 +150,7 @@ private fun MusicRow(r: RowSpec, nav: Nav, music: Music, libs: List<Library>, se
             val top = load("row:${s.kind}::$sel") { music.topAlbums(5) }.value.orEmpty()
             if (top.isEmpty()) return
             RowHead(r.title) { nav.open(s, "Most played") }
-            top.forEachIndexed { i, x -> RankRow(i + 1, music.api.coverUrl(x.coverArt, 200), x.name, x.artist, x.playCount) { nav.go(Page.AlbumPage(x.id, x.name)) } }
+            top.forEachIndexed { i, x -> RankRow(i + 1, music.api.coverUrl(x.coverArt, 200), x.name, x.artist, x.playCount, onLong = { albumMenu = x }) { nav.go(Page.AlbumPage(x.id, x.name)) } }
         }
         else -> {
             val a = load("row:${s.kind}:${s.arg}:$sel") { albumsFor(s, music) }.value.orEmpty()
@@ -194,7 +194,7 @@ private fun RecentTile(p: Played, modifier: Modifier, nav: Nav) {
     val s = p.song
     Row(
         modifier.height(56.dp).clip(RoundedCornerShape(20.dp)).background(PanelHi.half())
-            .combinedClickable(onLongClick = if (p.album) null else ({ menuFor = s })) { if (p.album) nav.go(Page.AlbumPage(s.albumId, s.album)) else Player.play(listOf(s)) }
+            .combinedClickable(onLongClick = { if (p.album) albumMenu = Album(s.albumId, s.album, s.albumArtist.ifBlank { s.artist }, s.coverArt, s.year, "", "", 0, 0) else menuFor = s }) { if (p.album) nav.go(Page.AlbumPage(s.albumId, s.album)) else Player.play(listOf(s)) }
             .padding(start = 6.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -237,7 +237,7 @@ private fun OfflineHome(nav: Nav) = Column(Modifier.fillMaxSize().verticalScroll
 
 @Composable
 fun AlbumCard(a: Album, nav: Nav, width: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) =
-    CoverCard(Session.api?.coverUrl(a.coverArt), a.name, a.artist, width, modifier, badge = albumBadge(a)) { nav.go(Page.AlbumPage(a.id, a.name)) }
+    CoverCard(Session.api?.coverUrl(a.coverArt), a.name, a.artist, width, modifier, onLong = { albumMenu = a }, badge = albumBadge(a)) { nav.go(Page.AlbumPage(a.id, a.name)) }
 
 // ---------------------------------------------------------------- audiobooks
 

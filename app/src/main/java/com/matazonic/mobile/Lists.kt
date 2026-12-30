@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -45,8 +46,8 @@ internal fun CoverGrid(state: androidx.compose.foundation.lazy.grid.LazyGridStat
 
 /** Fills its grid cell, whatever the phone's width. */
 @Composable
-internal fun GridCard(art: Any?, title: String, sub: String, round: Boolean = false, badge: Quality? = null, count: Int = 0, onClick: () -> Unit) =
-    BoxWithConstraints { CoverCard(art, title, sub, maxWidth, round = round, badge = badge, count = count, onClick = onClick) }
+internal fun GridCard(art: Any?, title: String, sub: String, round: Boolean = false, badge: Quality? = null, count: Int = 0, onLong: (() -> Unit)? = null, onClick: () -> Unit) =
+    BoxWithConstraints { CoverCard(art, title, sub, maxWidth, round = round, onLong = onLong, badge = badge, count = count, onClick = onClick) }
 
 // ---------------------------------------------------------------- songs
 
@@ -77,19 +78,7 @@ fun SongMenu(nav: Nav) {
     fun done(f: () -> Unit) { f(); menuFor = null }
     Sheet({ menuFor = null }) {
         if (lists) {
-            Txt("Add to playlist", 18.sp, 800, modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
-            val api = Session.api ?: return@Sheet
-            val l = load("playlists") { api.playlists() }
-            var name by remember { mutableStateOf("") }
-            fun add(what: suspend () -> Unit) { menuFor = null;
-                Background.run("Added to playlist") { what(); pageCache.remove("playlists") } }
-            Row(Modifier.padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.weight(1f)) { Field("New playlist", name) { name = it } }
-                BigButton("Create", enabled = name.isNotBlank()) { add { api.createPlaylist(name.trim(), listOf(s.id)) } }
-            }
-            Loaded(l, empty = "No playlists yet") { all ->
-                LazyColumn(Modifier.heightIn(max = 380.dp)) { items(all, key = { it.id }) { p -> SheetRow(Ic.queue, p.name, sub = "${p.songCount}") { add { api.addToPlaylist(p.id, listOf(s.id)) } } } }
-            }
+            PlaylistPick({ menuFor = null }) { listOf(s.id) }
             return@Sheet
         }
         ItemRow(Session.api?.coverUrl(s.coverArt), s.title, s.artist) {}
@@ -103,6 +92,67 @@ fun SongMenu(nav: Nav) {
         SheetRow(Ic.path, "Start a journey from here") { done { Trip.begin(s); nav.leavePlayer(); nav.go(Page.Journey) } }
         if (s.albumId.isNotBlank()) SheetRow(Ic.library, "Go to album") { done { nav.leavePlayer(); nav.go(Page.AlbumPage(s.albumId, s.album)) } }
         if (s.artistId.isNotBlank()) SheetRow(Ic.home, "Go to artist") { done { nav.leavePlayer(); nav.go(Page.ArtistPage(s.artistId, s.artist)) } }
+    }
+}
+
+/** Your playlists, and a box to start a new one. The songs are only fetched once you've picked. */
+@Composable
+private fun PlaylistPick(close: () -> Unit, songs: suspend () -> List<String>) {
+    Txt("Add to playlist", 18.sp, 800, modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
+    val api = Session.api ?: return
+    val l = load("playlists") { api.playlists() }
+    var name by remember { mutableStateOf("") }
+    fun add(what: suspend (List<String>) -> Unit) { close(); Background.run("Added to playlist") { what(songs()); pageCache.remove("playlists") } }
+    Row(Modifier.padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.weight(1f)) { Field("New playlist", name) { name = it } }
+        BigButton("Create", enabled = name.isNotBlank()) { add { ids -> api.newPlaylist(name.trim(), ids) } }
+    }
+    Loaded(l, empty = "No playlists yet") { all ->
+        // One that fills itself can't have songs added by hand.
+        LazyColumn(Modifier.heightIn(max = 380.dp)) { items(all.filter { !it.fixed }, key = { it.id }) { p -> SheetRow(Ic.queue, p.name, sub = "${p.songCount}") { add { ids -> ids.chunked(100).forEach { api.addToPlaylist(p.id, it) }; pageCache.remove("playlist:${p.id}") } } } }
+    }
+}
+
+/** The album whose menu is open: hold down any album to see it. */
+var albumMenu by mutableStateOf<Album?>(null)
+fun SavedAlbum.asAlbum() = Album(key, name, artist, songs[0].coverArt, songs[0].year, "", "", 0, songs.size, songs[0].artistId, songs[0].genre)
+
+@Composable
+fun AlbumMenu(nav: Nav) {
+    val a = albumMenu ?: return
+    val api = Session.api ?: return
+    var lists by remember(a) { mutableStateOf(false) }
+    val saved = Downloads.album(a.id)
+    val l = if (Session.offline) null else load("album:${a.id}") { api.album(a.id) }
+    /** Straight from the phone when offline. Otherwise the whole album, even if only some of it is downloaded. */
+    suspend fun songs(): List<Song> = if (Session.offline) saved?.songs.orEmpty() else l?.value?.second ?: try { api.album(a.id).second } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { saved?.songs ?: throw e }
+    fun done(f: () -> Unit) { albumMenu = null; f() }
+    fun with(f: (List<Song>) -> Unit) = done { Background.run(null) { f(songs()) } }
+    Sheet({ albumMenu = null }) {
+        if (lists) { PlaylistPick({ albumMenu = null }) { songs().map { it.id } }; return@Sheet }
+        ItemRow(api.coverUrl(a.coverArt), a.name, listOfNotNull(a.artist, a.year.takeIf { it > 0 }?.toString()).joinToString(" · ")) { done { nav.go(if (Session.offline) Page.DownloadedAlbum(a.id, a.name) else Page.AlbumPage(a.id, a.name)) } }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            SheetRow(Ic.play, "Play") { with { Player.play(it) } }
+            SheetRow(Ic.shuffle, "Shuffle") { with { Player.play(it, shuffle = true) } }
+            SheetRow(Ic.next, "Play next") { with { Player.playNext(it) } }
+            SheetRow(Ic.queue, "Add to queue") { with { Player.addToQueue(it) } }
+            if (!Session.offline) {
+                SheetRow(Ic.plus, "Add to playlist") { lists = true }
+                val on = l?.value?.first?.starred ?: a.starred
+                SheetRow(if (on) Ic.heartOn else Ic.heart, if (on) "Remove from favourite albums" else "Add to favourite albums") { done {
+                    Background.run(if (on) "Removed from favourite albums" else "Added to favourite albums") { api.starAlbum(a.id, !on); pageCache.keys.filter { it == "album:${a.id}" || Kind.FavAlbums.name in it || ":starred:" in it }.forEach(pageCache::remove) }
+                } }
+            }
+            // "All of it" needs the list from the server; until that's here, having any of it counts.
+            val got = l?.value?.second?.let { s -> s.isNotEmpty() && s.all { Downloads.has(it.id) } } ?: (saved != null)
+            if (got) SheetRow(Ic.close, "Remove download") { done { saved?.let { Downloads.remove(it.songs.map { s -> s.id }); Player.toast = "Removed from this phone" } } }
+            else SheetRow(Ic.download, "Download") { with { Downloads.add(it) } }
+            if (!Session.offline) {
+                SheetRow(Ic.podcast, "Start album radio") { done { Player.playFrom(message = "Starting ${a.name} radio…", chosen = true) { it.albumRadio(a, songs()) } } }
+                val by = a.artistId.ifBlank { l?.value?.first?.artistId.orEmpty() }
+                if (by.isNotBlank() && (nav.pages.lastOrNull() as? Page.ArtistPage)?.id != by) SheetRow(Ic.person, "Go to artist") { done { nav.go(Page.ArtistPage(by, a.artist)) } }
+            }
+        }
     }
 }
 
@@ -143,7 +193,7 @@ fun AlbumScreen(id: String, title: String, nav: Nav) {
     if (Session.offline && Downloads.album(id) != null) { DownloadedAlbumScreen(id, title, nav); return }
     val l = load("album:$id") { api.album(id) }
     LaunchedEffect(l.value) { l.value?.let { (a, songs) -> Qualities.learn(a, songs); Qualities.save() } }
-    Column { TopBar(title, nav); Loaded(l) { (a, songs) ->
+    Column { TopBar(title, nav) { l.value?.let { (a, _) -> IcoBtn(Ic.more, "Album options") { albumMenu = a } } }; Loaded(l) { (a, songs) ->
         val info = listOfNotNull(a.artist, a.year.takeIf { it > 0 }?.toString()).joinToString(" · ")
         SongPage(nav, a.name, info, api.coverUrl(a.coverArt, 800), songs, true, if (a.artistId.isBlank()) null else ({ nav.go(Page.ArtistPage(a.artistId, a.artist)) }), radio = { Player.playFrom(message = "Starting ${a.name} radio…", chosen = true) { it.albumRadio(a, songs) } })
     } }
@@ -210,7 +260,7 @@ fun AlbumGrid(type: String, folder: String?, nav: Nav, genre: String? = null, fr
         list.isEmpty() && end -> Note("Nothing here yet")
         list.isEmpty() -> Loaded(remember { Load<Unit>(null) }) {}
         else -> CoverGrid {
-            items(list, key = { it.id }) { a -> GridCard(api.coverUrl(a.coverArt), a.name, a.artist, badge = albumBadge(a)) { nav.go(Page.AlbumPage(a.id, a.name)) } }
+            items(list, key = { it.id }) { a -> GridCard(api.coverUrl(a.coverArt), a.name, a.artist, badge = albumBadge(a), onLong = { albumMenu = a }) { nav.go(Page.AlbumPage(a.id, a.name)) } }
             if (!end) item(span = { GridItemSpan(maxLineSpan) }) { LaunchedEffect(list.size) { want++ }; Spacer(Modifier.height(1.dp)) }
         }
     }
@@ -337,7 +387,7 @@ internal fun count(n: Int) = if (n == 1) "1 song" else "$n songs"
 
 @Composable
 fun SavedAlbumRow(a: SavedAlbum, nav: Nav) =
-    ItemRow(Session.api?.coverUrl(a.songs[0].coverArt), a.name, "${a.artist} · ${count(a.songs.size)}", end = { IcoBtn(Ic.play, "Play ${a.name}", 18.dp, Accent2) { Player.play(a.songs) } }) { nav.go(Page.DownloadedAlbum(a.key, a.name)) }
+    ItemRow(Session.api?.coverUrl(a.songs[0].coverArt), a.name, "${a.artist} · ${count(a.songs.size)}", onLong = { albumMenu = a.asAlbum() }, end = { IcoBtn(Ic.play, "Play ${a.name}", 18.dp, Accent2) { Player.play(a.songs) } }) { nav.go(Page.DownloadedAlbum(a.key, a.name)) }
 
 /** One album's songs that are on the phone. Works without a connection. */
 @Composable

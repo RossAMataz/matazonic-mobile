@@ -119,7 +119,7 @@ class ScreensTest {
             plays && path.startsWith("/api/song?") -> (1..5).joinToString(",", "[", "]") { """{"id":"s$it","title":"${if ("library_id=" in path) "Picked" else "Loved"} Song $it","artist":"Test Artist $it","album":"Test Album 1","albumId":"al$it","duration":200,"playCount":${if (it == 5) 1 else 60 - it * 7}}""" }
             path == "/auth/login" -> """{"token":"nd"}"""
             path == "/api/playlist/p9/image" -> """{"status":"ok"}"""
-            "/rest/updatePlaylist" in path -> sub("")
+            "/rest/updatePlaylist" in path || "/rest/star" in path -> sub("")
             "/rest/getPlaylist?" in path -> sub(""","playlist":{"id":"p1","name":"Test Playlist","songCount":1,"entry":[${song(2)}]}""")
             "/rest/createPlaylist" in path -> sub(""","playlist":{"id":"p9","name":"Road Trip","songCount":2}""")
             "/rest/getPlaylists" in path -> sub(""","playlists":{"playlist":[{"id":"p1","name":"Test Playlist","songCount":4,"coverArt":"al-2"}]}""")
@@ -488,6 +488,16 @@ class ScreensTest {
     }
     @Test @Config(qualifiers = "w915dp-h412dp-land-xhdpi") fun onItsSide() { signIn(); fakeSong(); val n = Nav(); show(n); wait("Your mixes"); shot("land-home"); n.playerOpen = true; ui.waitForIdle(); shot("land-player"); ui.onNode(androidx.compose.ui.test.hasContentDescription("Queue")).assertExists() }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-hdpi") fun onATablet() { signIn(); fakeSong(); val n = Nav(); show(n); wait("Your mixes"); shot("tablet-home"); n.playerOpen = true; ui.waitForIdle(); shot("tablet-player") }
+    @Test fun holdingAnAlbumOpensItsMenu() {
+        signIn(); albumMenu = null; val n = Nav().apply { go(Page.Albums("Recently added", "newest")) }; show(n); wait("Test Album 3")
+        fun hold() { ui.onNodeWithText("Test Album 3").performTouchInput { down(center); advanceEventTime(900); up() }; wait("Add to queue") }
+        hold(); until("songs known") { pageCache["album:al3"] != null }; repeat(8) { Thread.sleep(120); ui.waitForIdle() }; ui.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/screens/album-menu.png")
+        for (t in listOf("Play", "Shuffle", "Play next", "Add to playlist", "Add to favourite albums", "Download", "Start album radio", "Go to artist")) assertTrue(t, ui.onAllNodes(hasText(t)).fetchSemanticsNodes().isNotEmpty())
+        // All nine songs go in the playlist, not just one.
+        ui.onNodeWithText("Add to playlist").performClick(); wait("New playlist"); ui.onNodeWithText("Test Playlist").performClick(); until("added") { asked.any { "/rest/updatePlaylist" in it && "playlistId=p1" in it && (1..9).all { i -> "songIdToAdd=s$i" in it } } }; assertEquals(null, albumMenu)
+        hold(); ui.onNodeWithText("Add to favourite albums").performScrollTo().performClick(); until("favourite") { asked.any { "/rest/star" in it && "albumId=al3" in it } }
+        hold(); ui.onNodeWithText("Go to artist").performScrollTo().performClick(); until("artist") { n.pages.lastOrNull() == Page.ArtistPage("ar3", "Test Artist 3") }
+    }
     @Test fun widgetsPage() {
         signIn(); fakeSong(); show(Nav().apply { go(Page.Widgets) }); wait("Add a new one"); wait("Mixtape"); shot("widgets")
         ui.onNodeWithText("Mixtape").performClick(); until("style kept") { Session.prefs.widgetLook.style == WidgetStyle.Mixtape }; ui.onNodeWithText("4 × 4").performClick(); shot("widgets2"); ui.onNodeWithText("Add to home screen").performScrollTo(); shot("widgets3")

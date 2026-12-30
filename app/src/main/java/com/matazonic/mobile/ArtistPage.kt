@@ -151,7 +151,7 @@ fun ArtistScreen(id: String, title: String, nav: Nav) {
             } }
             shelves.forEach { (s, list) ->
                 item(key = "h${s.name}", span = { GridItemSpan(maxLineSpan) }) { Part(s.label) }
-                items(list.sortedByDescending { it.year }, key = { "${s.name}${it.id}" }) { x -> GridCard(api.coverUrl(x.coverArt), x.name, listOfNotNull(x.year.takeIf { it > 0 }?.toString(), x.artist.takeIf { s == Shelf.Appears || x.year <= 0 }).joinToString(" · "), badge = albumBadge(x)) { nav.go(Page.AlbumPage(x.id, x.name)) } }
+                items(list.sortedByDescending { it.year }, key = { "${s.name}${it.id}" }) { x -> GridCard(api.coverUrl(x.coverArt), x.name, listOfNotNull(x.year.takeIf { it > 0 }?.toString(), x.artist.takeIf { s == Shelf.Appears || x.year <= 0 }).joinToString(" · "), badge = albumBadge(x), onLong = { albumMenu = x }) { nav.go(Page.AlbumPage(x.id, x.name)) } }
             }
             item(key = "all", span = { GridItemSpan(maxLineSpan) }) { BigButton("See everything they've released", Modifier.padding(top = 8.dp).fillMaxWidth(), Ic.library, primary = false) { nav.go(Page.Discography(id, a.name)) } }
             info.value?.similar?.takeIf { it.isNotEmpty() }?.let { like -> item(key = "like", span = { GridItemSpan(maxLineSpan) }) { Column {

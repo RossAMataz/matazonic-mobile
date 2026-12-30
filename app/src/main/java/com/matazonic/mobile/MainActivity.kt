@@ -248,6 +248,7 @@ private fun Shell(nav: Nav) {
         PlayerScreen(nav)
     }
     SongMenu(nav)
+    AlbumMenu(nav)
 }
 
 @Composable

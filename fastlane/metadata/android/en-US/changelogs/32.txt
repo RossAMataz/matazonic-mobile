@@ -1,0 +1,2 @@
+New
+- Hold down any album for a menu: play next, add to queue or a playlist, favourite, download, radio and go to artist
