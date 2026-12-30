@@ -82,13 +82,15 @@ object Car {
     suspend fun children(id: String): List<MediaItem> {
         val arg = id.substringAfter(':', "")
         if (Session.offline) return when (id) {
-            ROOT -> listOf(item("saved", "Music", null, res(R.drawable.car_library), true, grid = false), item("books", "Audiobooks", null, res(R.drawable.car_book), true, grid = false))
+            ROOT -> listOfNotNull(if (prefs.musicSide) item("saved", "Music", null, res(R.drawable.car_library), true, grid = false) else null, if (prefs.booksSide) item("books", "Audiobooks", null, res(R.drawable.car_book), true, grid = false) else null)
             "saved" -> Downloads.albums().let { a -> if (a.isEmpty()) emptyList() else listOf(item("sh:dl", "Shuffle all downloads", null, res(R.drawable.car_shuffle), false)) + a.map { item("al:${it.key}", it.name, it.artist, art("music", it.songs[0].coverArt), true) } }
             "books" -> SavedBooks.finished.map { saved(it, "On this phone") }
             else -> page(id)
         }
-        if (Session.api == null) return emptyList()
-        val api = api(); val music = Music(api) { prefs.libraries }
+        if (!Session.inside) return emptyList()
+        // Only audiobooks in use.
+        if (Session.api == null && id == ROOT) return listOf(item("books", "Audiobooks", null, res(R.drawable.car_book), true, grid = true))
+        val api by lazy { api() }; val music by lazy { Music(api) { prefs.libraries } }
         return when (id.substringBefore(':')) {
             ROOT -> listOfNotNull(
                 item("home", "Home", null, res(R.drawable.car_home), true, grid = true), item("library", "Library", null, res(R.drawable.car_library), true, grid = false),
@@ -166,11 +168,18 @@ object Car {
     /** "Play Fix You by Coldplay on Matazonic". The closest thing of that exact name wins: a playlist, artist, album, song, then a book. */
     suspend fun ask(said: String): Start {
         val q = said.trim()
-        if (q.isBlank()) return again() ?: music(songs("all").shuffled())
+        if (q.isBlank()) { again()?.let { return it }; if (Session.api != null || Session.offline) return music(songs("all").shuffled()) }
         if (Session.offline) {
             SavedBooks.finished.firstOrNull { plain(it.title) == plain(q) }?.let { return book(it.key) }
             val l = songs("dl"); val hit = l.filter { plain(it.artist) == plain(q) || plain(it.album) == plain(q) }.ifEmpty { l.filter { plain(it.title).contains(plain(q)) } }
             return music(hit)
+        }
+        if (Session.api == null && prefs.booksOn) {
+            // Only audiobooks in use: the one asked for, or whatever's on the go.
+            val going = Books.inProgress(); val want = plain(q.removePrefix("the book ").removePrefix("my book "))
+            val all = going + Books.libraries().filter { !it.podcasts }.flatMap { Books.items(it) }
+            val hit = if (q.isBlank() || want in setOf("mybook", "myaudiobook", "audiobook", "matazonic")) going.firstOrNull() else all.firstOrNull { plain(it.title) == want } ?: all.firstOrNull { plain(it.title).contains(want) || plain(it.author) == want }
+            return book(placeKey((hit ?: throw SubsonicException("Couldn't find $q")).id, hit.episodeId))
         }
         val api = api(); val w = plain(q)
         if (w in setOf("music", "mymusic", "something", "somemusic", "matazonic")) return music(songs("all"))
@@ -200,7 +209,7 @@ object Car {
     /** Typed or spoken into the car's own search box. */
     suspend fun find(q: String): List<MediaItem> {
         if (q.isBlank() || Session.offline) return emptyList()
-        val r = api().search(q)
+        val r = Session.api?.search(q) ?: SearchResult(emptyList(), emptyList(), emptyList())
         r.songs.forEach { singles[it.id] = it }
         val books = if (prefs.booksOn) runCatching { Books.libraries().filter { !it.podcasts }.flatMap { Books.items(it) } }.getOrDefault(emptyList()).filter { it.title.contains(q, true) || it.author.contains(q, true) }.take(10) else emptyList()
         return r.artists.take(4).map { item("artist:${it.id}", it.name, "Artist", art("music", it.coverArt), true, "Artists") } + r.albums.take(8).map { album(it, "Albums") } +

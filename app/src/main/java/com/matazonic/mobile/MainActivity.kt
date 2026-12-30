@@ -122,8 +122,9 @@ class Nav {
     var tab by mutableStateOf(Tab.Home)
         private set
     val pages = mutableStateListOf<Page>()
-    var books by mutableStateOf(when (Session.prefs.startOn) { "music" -> false; "books" -> true; else -> Session.prefs.booksMode })
-        private set
+    private var onBooks by mutableStateOf(when (Session.prefs.startOn) { "music" -> false; "books" -> true; else -> Session.prefs.booksMode })
+    /** Which home screen is showing. With only one side in use, it's always that one. */
+    val books: Boolean get() = when (Session.sides) { "music" -> false; "books" -> true; else -> onBooks }
     var playerOpen by mutableStateOf(false)
     /** The year whose review is open, if any. */
     var review by mutableStateOf<Int?>(null)
@@ -135,7 +136,7 @@ class Nav {
     fun go(p: Page) { if (pages.lastOrNull() != p) pages.add(p) }
     fun back() { pages.removeLastOrNull() ?: run { tab = Tab.Home } }
     fun tab(t: Tab) { pages.clear(); tab = t }
-    fun switch(b: Boolean) { books = b; Session.prefs.booksMode = b }
+    fun switch(b: Boolean) { onBooks = b; Session.prefs.booksMode = b }
     fun leavePlayer() { playerOpen = false }
     fun reset() { pages.clear(); tab = Tab.Home; playerOpen = false; review = null; musicReview = null }
 }
@@ -165,7 +166,8 @@ class MainActivity : ComponentActivity() {
         if (i?.getBooleanExtra("player", false) == true) nav.playerOpen = true
         if (i?.getBooleanExtra("updates", false) == true) nav.go(Page.Updates)
         // A playlist shared from another music app. You press the button, so nothing is fetched just by sharing.
-        if (i?.action == Intent.ACTION_SEND) i.getStringExtra(Intent.EXTRA_TEXT)?.let { t -> Importer.reset(); Importer.link = PlaylistReader.linkIn(t) ?: t.take(500); nav.switch(false); nav.leavePlayer(); nav.go(Page.Import) }
+        if (i?.action == Intent.ACTION_SEND && !Session.prefs.musicSide) Player.toast = "Switch music on in Settings → Accounts first"
+        else if (i?.action == Intent.ACTION_SEND) i.getStringExtra(Intent.EXTRA_TEXT)?.let { t -> Importer.reset(); Importer.link = PlaylistReader.linkIn(t) ?: t.take(500); nav.switch(false); nav.leavePlayer(); nav.go(Page.Import) }
     }
 
     override fun onStart() { super.onStart(); visible = true; Session.tryHome(); if (Player.controller != null) Handoff.look() }
@@ -176,7 +178,7 @@ class MainActivity : ComponentActivity() {
 fun App(nav: Nav) {
     Box(Modifier.fillMaxSize()) {
         Backdrop(Modifier.fillMaxSize())
-        if (Session.api == null) SignInScreen() else Shell(nav)
+        if (!Session.inside) SignInScreen() else Shell(nav)
         Toast()
     }
 }

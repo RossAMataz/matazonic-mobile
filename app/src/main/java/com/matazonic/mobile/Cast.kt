@@ -1,7 +1,6 @@
 package com.matazonic.mobile
 
 import android.content.Context
-import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -21,6 +20,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -39,7 +39,7 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-/** Somewhere else to play: a TV running Matazonic, or a Wi-Fi speaker (DLNA). */
+/** Somewhere else to play: a TV running Matazonic, a Chromecast, or a Wi-Fi speaker (DLNA). */
 data class CastDevice(
     val name: String, val tv: Boolean,
     /** A TV's web address, or where a speaker takes its play commands. */
@@ -48,7 +48,10 @@ data class CastDevice(
     val volume: String = "",
     /** Proof that this phone was paired with the TV. */
     val token: String = "",
-)
+) {
+    /** A Chromecast, or a TV or speaker with one built in. */
+    val chrome get() = address.startsWith(ChromeLink.PRE)
+}
 
 class CastException(message: String) : Exception(message)
 
@@ -85,7 +88,7 @@ object Cast {
         val known = if (d.tv && d.token.isBlank()) d.copy(token = saved().firstOrNull { it.address == d.address }?.token.orEmpty()) else d
         val i = devices.indexOfFirst { it.address == d.address }
         if (i >= 0) devices[i] = known else devices.add(known)
-        devices.sortWith(compareBy({ !it.tv }, { it.name.lowercase() }))
+        devices.sortWith(compareBy({ !it.tv }, { !it.chrome }, { it.name.lowercase() }))
     }
 
     // ---------------------------------------------------------------- looking
@@ -98,6 +101,7 @@ object Cast {
             try {
                 coroutineScope {
                     launch { findTvs { show(it) } }
+                    launch { findChromecasts { show(it) } }
                     launch { sweep { show(it) } }
                     launch { findSpeakers().forEach { show(it) } }
                     // Paired TVs that answer show up straight away.
@@ -122,30 +126,53 @@ object Cast {
         }.getOrNull()
     }
 
-    private suspend fun findTvs(found: (CastDevice) -> Unit) {
+    /** Android can only look into one thing at a time. */
+    private val oneAtATime = kotlinx.coroutines.sync.Mutex()
+    private suspend fun details(m: NsdManager, s: NsdServiceInfo): NsdServiceInfo? = oneAtATime.withLock {
+        repeat(3) {
+            val r = kotlinx.coroutines.withTimeoutOrNull(2500) {
+                kotlinx.coroutines.suspendCancellableCoroutine<NsdServiceInfo?> { c ->
+                    val l = object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(s: NsdServiceInfo, e: Int) { if (c.isActive) c.resumeWith(Result.success(null)) }
+                        override fun onServiceResolved(s: NsdServiceInfo) { if (c.isActive) c.resumeWith(Result.success(s)) }
+                    }
+                    @Suppress("DEPRECATION")
+                    if (runCatching { m.resolveService(s, l) }.isFailure && c.isActive) c.resumeWith(Result.success(null))
+                }
+            }
+            if (r != null) return@withLock r
+            delay(200)
+        }
+        null
+    }
+
+    /** Listens for things announcing themselves on the Wi-Fi. */
+    private suspend fun announced(kind: String, each: suspend (NsdServiceInfo, String) -> Unit) = coroutineScope {
         val m = Session.app.getSystemService(Context.NSD_SERVICE) as NsdManager
+        val heard = kotlinx.coroutines.channels.Channel<NsdServiceInfo>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(t: String) {}
             override fun onDiscoveryStopped(t: String) {}
             override fun onStartDiscoveryFailed(t: String, e: Int) {}
             override fun onStopDiscoveryFailed(t: String, e: Int) {}
             override fun onServiceLost(s: NsdServiceInfo) {}
-            override fun onServiceFound(s: NsdServiceInfo) {
-                @Suppress("DEPRECATION")
-                runCatching {
-                    m.resolveService(s, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(s: NsdServiceInfo, e: Int) {}
-                        override fun onServiceResolved(s: NsdServiceInfo) {
-                            val host = (s.host as? Inet4Address)?.hostAddress ?: return
-                            scope.launch { val a = "http://$host:${s.port}"; hello(a)?.let { found(CastDevice(it, true, a)) } }
-                        }
-                    })
-                }
-            }
+            override fun onServiceFound(s: NsdServiceInfo) { heard.trySend(s) }
         }
-        val on = runCatching { m.discoverServices("_matazonic._tcp.", NsdManager.PROTOCOL_DNS_SD, listener) }.isSuccess
-        delay(4000)
-        if (on) runCatching { m.stopServiceDiscovery(listener) }
+        val on = runCatching { m.discoverServices(kind, NsdManager.PROTOCOL_DNS_SD, listener) }.isSuccess
+        launch { delay(5000); if (on) runCatching { m.stopServiceDiscovery(listener) }; heard.close() }
+        for (s in heard) { val d = details(m, s) ?: continue; @Suppress("DEPRECATION") val host = (d.host as? Inet4Address)?.hostAddress ?: continue; each(d, host) }
+    }
+
+    private suspend fun findTvs(found: (CastDevice) -> Unit) = announced("_matazonic._tcp.") { s, host -> val a = "http://$host:${s.port}"; hello(a)?.let { found(CastDevice(it, true, a)) } }
+
+    private suspend fun findChromecasts(found: (CastDevice) -> Unit) = announced("_googlecast._tcp.") { s, host ->
+        fun note(k: String) = s.attributes[k]?.let { String(it) }?.ifBlank { null }
+        found(CastDevice(note("fn") ?: chromecastName(host) ?: note("md") ?: s.serviceName, false, "${ChromeLink.PRE}$host:${s.port}"))
+    }
+
+    /** What a Chromecast calls itself, if there's one at this address. */
+    private suspend fun chromecastName(ip: String): String? = withContext(Dispatchers.IO) {
+        runCatching { quick.newCall(Request.Builder().url("http://$ip:8008/setup/eureka_info?params=name").build()).execute().use { r -> if (r.isSuccessful) JSONObject(r.body?.string() ?: "{}").optString("name").ifBlank { null } else null } }.getOrNull()
     }
 
     /** Some routers block the usual way of finding things, so also try each address on the Wi-Fi. */
@@ -154,7 +181,10 @@ object Cast {
         val gate = Semaphore(40)
         coroutineScope {
             (1..254).map { "${me.substringBeforeLast('.')}.$it" }.filter { it != me }.map { ip ->
-                async { gate.withPermit { val a = "http://$ip:$PORT"; hello(a)?.let { found(CastDevice(it, true, a)) } } }
+                async { gate.withPermit {
+                    val a = "http://$ip:$PORT"; hello(a)?.let { found(CastDevice(it, true, a)) }
+                    chromecastName(ip)?.let { found(CastDevice(it, false, "${ChromeLink.PRE}$ip:8009")) }
+                } }
             }.awaitAll()
         }
     }
@@ -237,7 +267,9 @@ object Cast {
 }
 
 /** How things stand at the other end. */
-data class Heard(val playing: Boolean, val stopped: Boolean, val media: String?, val posMs: Long, val durMs: Long, val volume: Int = -1, val maxVolume: Int = 100)
+data class Heard(val playing: Boolean, val stopped: Boolean, val media: String?, val posMs: Long, val durMs: Long, val volume: Int = -1, val maxVolume: Int = 100,
+    /** It played right to the end, or gave up on it. */
+    val ended: Boolean = false, val broken: Boolean = false)
 
 /** One way of playing somewhere else. Called from the main thread; anything slow happens off it. */
 interface CastLink {
@@ -338,16 +370,7 @@ class SpeakerLink(private val dev: CastDevice, private val relay: Relay) : CastL
 
     override suspend fun load(items: List<MediaItem>, index: Int, posMs: Long, play: Boolean) {
         val item = items[index]; val m = item.mediaMetadata
-        val song = Player.song(item.mediaId)
-        val saved = song != null && Downloads.file(song.id) != null
-        val source = when {
-            song == null -> item.localConfiguration?.uri ?: item.requestMetadata.mediaUri
-            saved -> Uri.fromFile(Downloads.file(song.id))
-            // Always from the beginning and in original quality, so the speaker can skip about in it.
-            else -> Session.api?.streamUrl(song.id, if (mp3) 320 else 0)?.let(Uri::parse)
-        } ?: throw CastException("There's nothing to send to ${dev.name}")
-        val (url, mime) = withContext(Dispatchers.IO) { relay.offer(source, if (mp3 && !saved) "mp3" else song?.let { Downloads.done[it.id]?.suffix ?: it.suffix }) }
-        val art = m.artworkUri?.let { withContext(Dispatchers.IO) { relay.picture(it) } }
+        val h = relay.hand(item, mp3, false, dev.name); val url = h.url; val mime = h.mime; val art = h.art
         val about = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="1" parentID="0" restricted="1"><dc:title>${Cast.esc(m.title?.toString().orEmpty())}</dc:title><dc:creator>${Cast.esc(m.artist?.toString().orEmpty())}</dc:creator><upnp:artist>${Cast.esc(m.artist?.toString().orEmpty())}</upnp:artist><upnp:album>${Cast.esc(m.albumTitle?.toString().orEmpty())}</upnp:album>${art?.let { "<upnp:albumArtURI>${Cast.esc(it)}</upnp:albumArtURI>" }.orEmpty()}<upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="http-get:*:$mime:${Relay.DLNA}">${Cast.esc(url)}</res></item></DIDL-Lite>"""
         runCatching { soap("Stop") }
         soap("SetAVTransportURI", "<CurrentURI>${Cast.esc(url)}</CurrentURI><CurrentURIMetaData>${Cast.esc(about)}</CurrentURIMetaData>")

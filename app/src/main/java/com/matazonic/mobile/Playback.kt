@@ -167,8 +167,9 @@ object Player {
         title = m.title?.toString().orEmpty()
         artist = m.artist?.toString().orEmpty()
         artUri = m.artworkUri?.toString()
-        isPlaying = p.isPlaying
-        buffering = (p.playbackState == M3.STATE_BUFFERING || (Sound.recovering && p.playbackState == M3.STATE_IDLE)) && p.playWhenReady
+        val moving = Sound.mixing && p.playWhenReady && p.playbackState == M3.STATE_BUFFERING
+        isPlaying = p.isPlaying || moving
+        buffering = (p.playbackState == M3.STATE_BUFFERING || (Sound.recovering && p.playbackState == M3.STATE_IDLE)) && p.playWhenReady && !moving
         hasMedia = p.mediaItemCount > 0
         val id = p.currentMediaItem?.mediaId
         isBook = id?.startsWith("abs:") == true

@@ -137,11 +137,11 @@ fun SettingsScreen(nav: Nav) = SettingsPage("Settings", nav) {
         MenuRow(Ic.rows, "Layout", "Home screen rows, shortcuts and sizes") { nav.go(Page.Rows) }
         MenuRow(Ic.tv, "Widgets", "Styles and sizes for your home screen") { nav.go(Page.Widgets) }
         MenuRow(Ic.sound, "Audio", "Equaliser, tone, levelling and output") { nav.go(Page.Audio) }
-        MenuRow(Ic.path, "Discovery", if (Muse.on) "AudioMuse is connected" else "Sound-alikes, journeys and the learning queue") { nav.go(Page.Discovery) }
+        if (Session.sides != "books") MenuRow(Ic.path, "Discovery", if (Muse.on) "AudioMuse is connected" else "Sound-alikes, journeys and the learning queue") { nav.go(Page.Discovery) }
         MenuRow(Ic.play, "Playback", "Queue, player and audiobook options") { nav.go(Page.Playing) }
     }
     Section(null) {
-        MenuRow(Ic.person, "Accounts", "Music and audiobook servers") { nav.go(Page.Accounts) }
+        MenuRow(Ic.person, "Accounts", "Your servers, and choosing music, audiobooks or both") { nav.go(Page.Accounts) }
         MenuRow(Ic.download, "Downloads & storage", if (Session.offline) "Offline mode is on" else "Offline mode, cache and quality") { nav.go(Page.Storage) }
     }
     Heading("Other")
@@ -169,7 +169,7 @@ fun LayoutScreen(nav: Nav) = SettingsPage("Layout", nav) {
     var tile by remember { mutableStateOf<Int?>(null) }
     var reset by remember { mutableStateOf(false) }
     val p = Session.prefs
-    SwitchBar(book, Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) { book = it }
+    if (Session.sides == "both") SwitchBar(book, Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) { book = it }
     Txt("Drag the handles to change the order. Tap a row to rename it or change what it shows.", 13.sp, color = Muted, lines = 3, modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 10.dp))
     key(book) { RowList(book) { edit = it } }
     BigButton("Add a row", Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).fillMaxWidth(), Ic.plus) { add = true }
@@ -208,7 +208,7 @@ fun LayoutScreen(nav: Nav) = SettingsPage("Layout", nav) {
             if (Layout.badges) Toggle("16-bit badge on covers too", Layout.neonCovers, "Otherwise it's only in the player") { Layout.neonCovers = it; p.neonCovers = it }
         }
         var start by bind(p::startOn)
-        Choice("Open the app on", start, listOf("last" to "Where I left it", "music" to "Music", "books" to "Audiobooks")) { start = it }
+        if (Session.sides == "both") Choice("Open the app on", start, listOf("last" to "Where I left it", "music" to "Music", "books" to "Audiobooks")) { start = it }
     }
     Section(null) { LinkRow("Put the ${if (book) "audiobook" else "music"} home screen back to normal") { reset = true } }
 
@@ -522,7 +522,7 @@ private fun fileName(ctx: Context, uri: Uri): String = ctx.contentResolver.query
 @Composable
 fun PlayingScreen(nav: Nav) = SettingsPage("Playback", nav) {
     val p = Session.prefs
-    Section("Music") {
+    if (Session.sides != "books") Section("Music") {
         var tap by bind(p::tapAction); Choice("Tapping a song", tap, listOf("list" to "Plays the whole list", "one" to "Plays just that song", "next" to "Plays it next", "queue" to "Adds it to the queue")) { tap = it }
         var auto by bind(p::autoplay); Toggle("Keep playing similar songs", auto, "When the queue runs out") { auto = it }
         var res by bind(p::restoreQueue); Toggle("Remember the queue", res, "Picks up where you left off when you open the app") { res = it }
@@ -531,12 +531,12 @@ fun PlayingScreen(nav: Nav) = SettingsPage("Playback", nav) {
     }
     Section("Player screen") {
         var sw by bind(p::swipeArt); Toggle("Swipe the artwork to skip", sw) { sw = it }
-        var wv by bind(p::waveform); Choice("Waveform on the seek bar", wv, listOf("wifi" to "On Wi-Fi", "always" to "Always", "off" to "Off"), "Uses about 1 MB for each new song. Downloaded songs use nothing") { wv = it }
+        var wv by bind(p::waveform); if (Session.sides != "books") Choice("Waveform on the seek bar", wv, listOf("wifi" to "On Wi-Fi", "always" to "Always", "off" to "Off"), "Uses about 1 MB for each new song. Downloaded songs use nothing") { wv = it }
         var mo by bind(p::artMotion); Choice("Moving artwork", mo, listOf("off" to "Off", "gentle" to "Gentle", "lively" to "Lively"), "The cover drifts and catches the light while music plays") { mo = it }
         var keep by bind(p::keepScreenOn); Toggle("Keep the screen on", keep, "While the player is open") { keep = it }
         var sl by bind(p::sleepFade); Toggle("Sleep timer fades out", sl, "Over the last 30 seconds") { sl = it }
     }
-    Section("Audiobooks & podcasts") {
+    if (Session.sides != "music") Section("Audiobooks & podcasts") {
         var sp by bind(p::bookSpeed); Choice("Speed", sp, listOf(0.75f, 0.9f, 1f, 1.1f, 1.2f, 1.35f, 1.5f, 1.75f, 2f).map { it to "${"%.2f".format(it).trimEnd('0').trimEnd('.')}×" }) { sp = it }
         val secs = listOf(5, 10, 15, 30, 45, 60).map { it to "$it seconds" }
         var b by bind(p::skipBack); Choice("Skip back", b, secs) { b = it }
@@ -554,21 +554,31 @@ fun AccountsScreen(nav: Nav) = SettingsPage("Accounts", nav) {
     val p = Session.prefs
     var out by remember { mutableStateOf(false) }
     var booksOut by remember { mutableStateOf(false) }
-    val v = Session.booksVersion
-    Section("Music") {
+    val v = Session.booksVersion; val sides = Session.sides
+    Section("Use Matazonic for") {
+        SidePicker(sides != "books", sides != "music", Modifier.padding(top = 10.dp)) { m, b ->
+            when {
+                // Music needs its login before it can be switched on.
+                m && sides == "books" && !p.signedIn -> nav.go(Page.MusicAccount)
+                else -> { Session.use(m, b); if (b && !p.booksOn) nav.go(Page.BooksSignIn) }
+            }
+        }
+        Hint("Switching one off hides it. Your login and downloads are kept for when you want it back.")
+    }
+    if (sides != "books") Section("Music") {
         Path("Username", p.user)
         Path("Server", if (BuildConfig.MUSIC_URL.isNotBlank()) "Built into this app" else p.server)
         if (p.awayServer.isNotBlank()) Path("Away", p.awayServer)
         Status(v, "music") { Session.api!!.serverVersion() }
         LinkRow("Change music account") { nav.go(Page.MusicAccount) }
     }
-    Section("Audiobooks") {
+    if (sides != "music") Section("Audiobooks") {
         if (p.booksOn) {
             Path("Username", p.absUser)
             Path("Server", if (BuildConfig.BOOKS_URL.isNotBlank()) "Built into this app" else p.absServer)
             Status(v, "books") { Books.libraries(); "Audiobookshelf ${Books.version()}" }
             LinkRow("Change audiobook account") { nav.go(Page.BooksSignIn) }
-            LinkRow("Sign out of audiobooks") { booksOut = true }
+            if (sides == "both") LinkRow("Sign out of audiobooks") { booksOut = true }
         } else LinkRow("Sign in to audiobooks") { nav.go(Page.BooksSignIn) }
     }
     Section(null) { LinkRow("Sign out of everything") { out = true } }
@@ -606,6 +616,7 @@ fun MusicAccountScreen(nav: Nav) = SettingsPage("Music account", nav) {
         p.server = normalizeServer(server); p.awayServer = away.trim().let { if (it.isBlank()) "" else normalizeServer(it) }
         p.user = user.trim(); if (pass.isNotEmpty()) p.password = pass
         if (!keep) p.libraries = emptySet()
+        if (!p.musicSide) p.sides = "both"
         p.savedQueue = if (moved) "" else p.savedQueue
         pageCache.clear(); Session.refresh(); Player.toast = "Music account saved"; nav.back()
     }
@@ -642,31 +653,32 @@ fun StorageScreen(nav: Nav) = SettingsPage("Downloads & storage", nav) {
     val p = Session.prefs
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val music = Session.sides != "books"; val books = Session.sides != "music"
     var tick by remember { mutableIntStateOf(0) }
     val sizes by produceState(listOf(0L, 0L, 0L, 0L), tick, Downloads.done.size, SavedBooks.finished.size) {
         value = withContext(Dispatchers.IO) { listOf(Downloads.size(), runCatching { StreamCache.size() }.getOrDefault(0), ctx.imageLoader.diskCache?.size ?: 0, SavedBooks.size()) }
     }
     var clear by remember { mutableStateOf(false) }
     var clearBooks by remember { mutableStateOf(false) }
-    Section(null) { Toggle("Offline mode", Session.offline, "Only use music and books that are on this phone") { Session.goOffline(it) } }
+    Section(null) { Toggle("Offline mode", Session.offline, "Only use ${if (!books) "music" else if (!music) "books" else "music and books"} that ${if (books) "are" else "is"} on this phone") { Session.goOffline(it) } }
     Section("On this phone") {
-        Path("Music", "${Downloads.done.size} songs · ${mb(sizes[0])}")
-        Path("Audiobooks", "${SavedBooks.finished.size} · ${mb(sizes[3])}")
+        if (music || sizes[0] > 0) Path("Music", "${Downloads.done.size} songs · ${mb(sizes[0])}")
+        if (books || sizes[3] > 0) Path("Audiobooks", "${SavedBooks.finished.size} · ${mb(sizes[3])}")
         Path("Cache", mb(sizes[1]))
         Path("Artwork", mb(sizes[2]))
         Path("Free space", mb(ctx.filesDir.usableSpace))
     }
     Section("Downloads") {
         var wifi by bind(p::downloadOnWifiOnly); Toggle("Download on Wi-Fi only", wifi) { wifi = it; if (Downloads.waiting.isNotEmpty()) Downloads.start(); if (SavedBooks.next() != null) SavedBooks.start(restart = true) }
-        var q by bind(p::downloadQuality); Choice("Download quality", q, listOf(0 to "Original", 320 to "320 kbps", 256 to "256 kbps", 192 to "192 kbps", 128 to "128 kbps"), "Smaller files are MP3. Applies to new downloads") { q = it }
-        var fav by bind(p::downloadFavourites); Toggle("Download a song when I heart it", fav, "It stays until you remove it") { fav = it }
-        LinkRow("Download all my favourites now") { Background.run(null) { val a = Session.api!!.starredSongs(); if (a.isEmpty()) Player.toast = "You have no favourite songs yet" else Downloads.add(a) } }
+        var q by bind(p::downloadQuality); if (music) Choice("Download quality", q, listOf(0 to "Original", 320 to "320 kbps", 256 to "256 kbps", 192 to "192 kbps", 128 to "128 kbps"), "Smaller files are MP3. Applies to new downloads") { q = it }
+        var fav by bind(p::downloadFavourites); if (music) Toggle("Download a song when I heart it", fav, "It stays until you remove it") { fav = it }
+        if (music) LinkRow("Download all my favourites now") { Background.run(null) { val a = Session.api!!.starredSongs(); if (a.isEmpty()) Player.toast = "You have no favourite songs yet" else Downloads.add(a) } }
         if (Downloads.done.isNotEmpty() || Downloads.waiting.isNotEmpty()) LinkRow("Remove all music downloads") { clear = true }
         if (SavedBooks.all.isNotEmpty()) LinkRow("Remove all audiobook downloads") { clearBooks = true }
-        Hint("Audiobooks and podcasts always download as the original files.")
+        if (books) Hint("Audiobooks and podcasts always download as the original files.")
     }
-    Section("Smart downloads") { LinkRow("Smart downloads", "Keeps your favourites, most played and playlists on the phone by itself", if (Keep.on) "On" else "Off") { nav.go(Page.KeepSettings) } }
-    Section("Streaming cache") {
+    Section("Smart downloads") { LinkRow("Smart downloads", if (music) "Keeps your favourites, most played and playlists on the phone by itself" else "Keeps the books you're listening to on the phone by itself", if (Keep.on) "On" else "Off") { nav.go(Page.KeepSettings) } }
+    if (music) Section("Streaming cache") {
         var c by bind(p::streamCacheMb)
         Choice("Keep songs you've streamed", c, listOf(0 to "Off", 500 to "500 MB", 1000 to "1 GB", 2000 to "2 GB", 5000 to "5 GB", 10000 to "10 GB"), "Playing them again uses no data. The oldest make way for new ones") { c = it }
         LinkRow("Clear the cache") { scope.launch { withContext(Dispatchers.IO) { StreamCache.wipe() }; tick++; Player.toast = "Cache cleared" } }
@@ -686,8 +698,8 @@ fun KeepScreen(nav: Nav) = SettingsPage("Smart downloads", nav) {
     var pick by remember { mutableStateOf(false) }
     var lists by bind(p::keepLists)
     fun changed() = Keep.schedule(soon = true)
-    Txt("Choose what you always want on this phone. New songs arrive by themselves, and ones you don't need any more make way. Anything you download yourself is left alone.", 14.sp, color = Muted, lines = 5, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
-    Section("Music") {
+    Txt("Choose what you always want on this phone. ${if (Session.sides == "books") "New books" else "New songs"} arrive by themselves, and ones you don't need any more make way. Anything you download yourself is left alone.", 14.sp, color = Muted, lines = 5, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
+    if (Session.sides != "books") Section("Music") {
         var fav by bind(p::keepFavourites); Toggle("Favourite songs", fav) { fav = it; changed() }
         LinkRow("Playlists", "Smart ones too", if (lists.isEmpty()) "None" else if (lists.size == 1) lists.values.first() else "${lists.size} chosen") { pick = true }
         var top by bind(p::keepTop); Choice("Most played songs", top, listOf(0 to "Off", 25 to "Top 25", 50 to "Top 50", 100 to "Top 100", 250 to "Top 250")) { top = it; changed() }
@@ -740,8 +752,8 @@ fun restoreText(t: String): Int { val o = JSONObject(t); return if (o.optString(
 fun AboutScreen(nav: Nav) = SettingsPage("About", nav) {
     val ctx = LocalContext.current
     val v = Session.booksVersion
-    val music = load("about:music$v") { Session.api!!.serverVersion() }
-    val books = load("about:books$v") { if (Session.prefs.booksOn) "Audiobookshelf ${Books.version()}" else "Not signed in" }
+    val music = load("about:music$v") { Session.api?.serverVersion() ?: "Switched off" }
+    val books = load("about:books$v") { if (Session.prefs.booksOn) "Audiobookshelf ${Books.version()}" else if (Session.prefs.booksSide) "Not signed in" else "Switched off" }
     val m = android.content.res.Resources.getSystem().displayMetrics
     val app = listOf(
         "Version" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", "Edition" to if (BuildConfig.UPDATES) "GitHub" else "Friends",

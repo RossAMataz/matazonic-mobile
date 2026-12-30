@@ -110,6 +110,8 @@ class Prefs(context: Context) {
     var blend: String get() = str("blend", if (fade > 0) "fade" else "off"); set(v) = put("blend", v)
     /** Seconds to fade out and in between songs. */
     var fade: Int get() = sp.getInt("fade", 0); set(v) = put("fade", v)
+    /** How quick this phone is to start a second song, measured by the player. */
+    var lineUp: String get() = str("lineUp", ""); set(v) = put("lineUp", v)
     var fadePause: Boolean get() = sp.getBoolean("fadePause", false); set(v) = put("fadePause", v)
     var skipSilence: String get() = str("skipSilence", "off"); set(v) = put("skipSilence", v)
     /** Percent, for music only. */
@@ -212,8 +214,12 @@ class Prefs(context: Context) {
     val salt: String
         get() = str("salt").ifBlank { UUID.randomUUID().toString().replace("-", "").take(12).also { put("salt", it) } }
 
+    /** What the app is used for: "both", "music" or "books". There's always at least one. */
+    var sides: String get() = str("sides", "both").takeIf { it == "music" || it == "books" } ?: "both"; set(v) = put("sides", v)
+    val musicSide get() = sides != "books"
+    val booksSide get() = sides != "music"
     val signedIn get() = server.isNotBlank() && user.isNotBlank() && password.isNotEmpty()
-    val booksOn get() = absServer.isNotBlank() && absToken.isNotBlank()
+    val booksOn get() = booksSide && absServer.isNotBlank() && absToken.isNotBlank()
 
     /** Settings and layout for a backup file: never addresses, logins or the queue. */
     fun export(): JSONObject = JSONObject().apply {
@@ -241,7 +247,7 @@ class Prefs(context: Context) {
     fun signOut() = sp.edit().remove("museServer").remove("museAway").remove("museToken").remove("password").remove("user").remove("absToken").remove("absRefresh").remove("absUser").remove("libraries").remove("queue").remove("book").remove("bookPlaces").remove("lastBook").remove("recents").remove("away").remove("handoffNo").remove("keepAt").apply()
 
     private companion object {
-        val personal = setOf("museServer", "museAway", "museToken", "server", "away", "user", "password", "absServer", "absUser", "absToken", "absRefresh", "salt", "queue", "book", "bookPlaces", "lastBook", "problem", "castTvs", "recents", "libraries", "picture", "askedNotify", "offline", "seriesListen", "keepLists", "keepAt", "handoffNo")
+        val personal = setOf("museServer", "museAway", "museToken", "server", "away", "user", "password", "absServer", "absUser", "absToken", "absRefresh", "salt", "queue", "book", "bookPlaces", "lastBook", "problem", "castTvs", "recents", "libraries", "picture", "askedNotify", "offline", "seriesListen", "keepLists", "keepAt", "handoffNo", "sides", "lineUp")
     }
 }
 
@@ -254,6 +260,18 @@ object Session {
     var api by mutableStateOf<Subsonic?>(null)
         private set
     var booksVersion by mutableStateOf(0)
+    /** Music, audiobooks or both, as chosen when signing in. */
+    var sides by mutableStateOf("both")
+        private set
+    /** Signed in to whatever the app is being used for. */
+    val inside: Boolean get() = if (sides == "books") booksVersion >= 0 && prefs.booksOn else api != null
+    /** Switches a side on or off. Logins and downloads are kept for when it's wanted again. */
+    fun use(music: Boolean, books: Boolean) {
+        if (!music && !books) return
+        if (if (Player.isBook) !books else !music) Player.stopAll()
+        prefs.sides = if (music && books) "both" else if (music) "music" else "books"
+        pageCache.clear(); refresh()
+    }
     /** Only use what's on the phone. */
     var offline by mutableStateOf(false)
         private set
@@ -281,7 +299,8 @@ object Session {
     fun tryHome() { Muse.retry(); api?.takeIf { it.usingAway }?.let { a -> MainScope().launch { a.preferHome() } } }
     fun refresh() {
         Stars.changed.clear()
-        api = if (prefs.signedIn) Subsonic(prefs.server, prefs.user, prefs.password, prefs.awayServer, prefs.salt) else null
+        sides = prefs.sides
+        api = if (prefs.signedIn && prefs.musicSide) Subsonic(prefs.server, prefs.user, prefs.password, prefs.awayServer, prefs.salt) else null
         booksVersion++
     }
 

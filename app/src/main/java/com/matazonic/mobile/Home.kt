@@ -31,7 +31,7 @@ fun HomeScreen(nav: Nav) {
             IcoBtn(Ic.palette, "Themes") { nav.go(Page.Themes) }
             IcoBtn(Ic.settings, "Settings") { nav.go(Page.Settings) }
         }
-        SwitchBar(nav.books, Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)) { nav.switch(it) }
+        if (Session.sides == "both") SwitchBar(nav.books, Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)) { nav.switch(it) }
         if (BuildConfig.UPDATES) Updater.available?.let { u ->
             Row(
                 Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(PanelHi).clickable { nav.go(Page.Updates) }.padding(horizontal = 18.dp, vertical = 14.dp),
@@ -106,9 +106,7 @@ private fun MusicRow(r: RowSpec, nav: Nav, music: Music, libs: List<Library>, se
         Kind.Mixes -> {
             val g = load("genres") { music.api.genres() }.value.orEmpty().sortedByDescending { it.albumCount }.take(12)
             if (g.isEmpty()) return
-            RowHead(r.title)
-            LazyRow(contentPadding = pad, horizontalArrangement = gap) { items(g, key = { it.name }) { x ->
-                CoverCard(MixArt.forGenre(x.name), "${x.name} mix", "From your library", w) { nav.open(Source(Kind.GenreMix, x.name, x.name)) } } }
+            MainStage(r.title, g.map { it.name }) { nav.open(Source(Kind.GenreMix, it, it)) }
         }
         Kind.Favourites, Kind.Playlist -> {
             val songs = load("row:${s.kind}:${s.arg}") { if (s.kind == Kind.Favourites) music.api.starredSongs() else music.api.playlist(s.arg).second }.value.orEmpty()

@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -46,6 +47,8 @@ fun SignInScreen() {
     var books by remember { mutableStateOf(p.absServer) }
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
+    var music by remember { mutableStateOf(p.musicSide) }
+    var wantBooks by remember { mutableStateOf(p.booksSide) }
     var same by remember { mutableStateOf(true) }
     var bUser by remember { mutableStateOf("") }
     var bPass by remember { mutableStateOf("") }
@@ -54,13 +57,15 @@ fun SignInScreen() {
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Wordmark(38.sp)
-        Txt(BuildConfig.WELCOME, 15.sp, color = Muted, lines = 2, align = TextAlign.Center, modifier = Modifier.padding(top = 8.dp, bottom = 36.dp))
+        Txt(BuildConfig.WELCOME, 15.sp, color = Muted, lines = 2, align = TextAlign.Center, modifier = Modifier.padding(top = 8.dp, bottom = 26.dp))
+        SidePicker(music, wantBooks) { m, b -> music = m; wantBooks = b; error = null }
+        Txt("Use one or both. You can change this later in Settings.", 13.sp, color = Muted, lines = 2, align = TextAlign.Center, modifier = Modifier.padding(top = 10.dp, bottom = 18.dp))
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(PanelC.half()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (!fixedMusic) Field("Navidrome address", server, "https://music.example.com", type = KeyboardType.Uri) { server = it }
-            if (!fixedBooks) Field("Audiobookshelf address (optional)", books, "https://books.example.com", type = KeyboardType.Uri) { books = it }
+            if (music && !fixedMusic) Field("Navidrome address", server, "https://music.example.com", type = KeyboardType.Uri) { server = it }
+            if (wantBooks && !fixedBooks) Field("Audiobookshelf address", books, "https://books.example.com", type = KeyboardType.Uri) { books = it }
             Field("Username", user) { user = it }
             Field("Password", pass, secret = true) { pass = it }
-            if (fixedBooks || books.isNotBlank()) {
+            if (music && wantBooks) {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Checkbox) { same = !same }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Checkbox(same, null, colors = CheckboxDefaults.colors(checkedColor = Accent, checkmarkColor = Look.onAccent, uncheckedColor = Muted))
                     Txt("Use the same login for audiobooks", 14.sp, 600, lines = 2)
@@ -70,18 +75,26 @@ fun SignInScreen() {
         }
         error?.let { Txt(it, 14.sp, 600, Accent2, Modifier.padding(top = 14.dp), 4, TextAlign.Center) }
         BigButton(if (busy) "Signing in…" else "Sign in", Modifier.padding(top = 18.dp).fillMaxWidth(), enabled = !busy) {
-            if (server.isBlank() || user.isBlank() || pass.isBlank()) { error = if (server.isBlank()) "Enter your Navidrome address" else "Enter your username and password"; return@BigButton }
+            val missing = when {
+                music && server.isBlank() -> "Enter your Navidrome address"
+                wantBooks && books.isBlank() -> if (music) "Enter your Audiobookshelf address, or switch Audiobooks off" else "Enter your Audiobookshelf address"
+                user.isBlank() || pass.isBlank() -> "Enter your username and password"
+                else -> null
+            }
+            if (missing != null) { error = missing; return@BigButton }
             busy = true; error = null
             scope.launch {
                 try {
-                    Subsonic(server, user.trim(), pass).ping()
-                    val absUser = if (same) user.trim() else bUser.trim()
-                    val absPass = if (same) pass else bPass
-                    if (books.isNotBlank() && absUser.isNotBlank()) {
+                    if (music) Subsonic(server, user.trim(), pass).ping()
+                    val absUser = if (same || !music) user.trim() else bUser.trim()
+                    val absPass = if (same || !music) pass else bPass
+                    if (wantBooks && !music) Books.login(books, absUser, absPass)
+                    else if (wantBooks && absUser.isNotBlank()) {
                         // Music still works if only the audiobook login is wrong.
                         try { Books.login(books, absUser, absPass) } catch (e: Exception) { Player.toast = "Music is signed in, but audiobooks aren't. ${friendly(e)}" }
                     }
-                    p.server = normalizeServer(server); p.user = user.trim(); p.password = pass
+                    if (music) { p.server = normalizeServer(server); p.user = user.trim(); p.password = pass }
+                    p.sides = if (music && wantBooks) "both" else if (music) "music" else "books"
                     pageCache.clear()
                     Session.refresh()
                 } catch (e: Exception) { error = if (e is SubsonicException && e.message?.contains("Wrong username", true) == true) "Wrong username or password" else friendly(e) }
@@ -89,6 +102,21 @@ fun SignInScreen() {
             }
         }
     }
+}
+
+/** Music, audiobooks or both. The last one can't be switched off. */
+@Composable
+fun SidePicker(music: Boolean, books: Boolean, modifier: Modifier = Modifier, change: (Boolean, Boolean) -> Unit) = Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    @Composable fun side(name: String, icon: androidx.compose.ui.graphics.vector.ImageVector, on: Boolean, flip: () -> Unit) = Row(
+        Modifier.weight(1f).height(60.dp).clip(RoundedCornerShape(20.dp)).background(if (on) Accent else PanelC.half())
+            .toggleable(on, role = Role.Switch) { if (on && !(music && books)) Player.toast = "Keep at least one switched on" else flip() }.padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        val c = if (on) Look.onAccent else Muted
+        Ico(if (on) Ic.check else icon, 20.dp, c); Txt(name, 14.sp, 700, c)
+    }
+    side("Music", Ic.note, music) { change(!music, books) }
+    side("Audiobooks", Ic.book, books) { change(music, !books) }
 }
 
 @Composable

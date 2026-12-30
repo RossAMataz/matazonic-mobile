@@ -63,11 +63,11 @@ object Keep {
 
     /** Works out what should be here, fetches what's missing and lets go of the rest. If the server can't answer, nothing changes. */
     suspend fun sync(): Boolean = one.withLock {
-        val api = Session.api ?: return false; val p = Session.prefs
-        if (Session.offline) return false
+        val api = Session.api; val p = Session.prefs
+        if (Session.offline || (api == null && !p.booksOn)) return false
         busy = true; problem = null
         try {
-            if (music || songs.isNotEmpty()) {
+            if (api != null && (music || songs.isNotEmpty())) {
                 val want = LinkedHashMap<String, Song>()
                 fun add(l: List<Song>) = l.forEach { if (it.id !in unwanted) want.putIfAbsent(it.id, it) }
                 if (p.keepFavourites) add(api.starredSongs())

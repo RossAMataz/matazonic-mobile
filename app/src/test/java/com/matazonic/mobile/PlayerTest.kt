@@ -187,7 +187,7 @@ class PlayerTest {
         assertEquals(222.0, patched.last().getDouble("currentTime"), 1.0)
 
         SavedBooks.remove("b1"); assertFalse(File(app.filesDir, "books/b1").exists())
-        castsToATv(c, abs); castsToASpeaker(c)
+        castsToATv(c, abs); castsToASpeaker(c); castsToAChromecast(c)
         seriesCarriesOn(c)
         serverTime = 100.0; serverAt = 0; up = true; inTheCar(c, abs)
         Books.forget(); assertFalse(Books.restore())
@@ -362,6 +362,71 @@ class PlayerTest {
         settle { !Player.isPlaying }; assertEquals("Song 2", Player.title); assertFalse(Player.isPlaying)
         Cast.stop(); settle { Cast.active == null }; assertNull(Cast.active)
         server.shutdown(); Downloads.remove(listOf("s1", "s2"))
+    }
+
+    /** A pretend Chromecast, spoken to the way real ones are: a locked line, small packed messages, and one simple player. */
+    private class Chromecast {
+        val server: javax.net.ssl.SSLServerSocket
+        @Volatile var app = ""; @Volatile var url = ""; @Volatile var mime = ""; @Volatile var title = ""; @Volatile var state = "IDLE"; @Volatile var why = ""; @Volatile var pos = 0.0; @Volatile var level = 0.4; @Volatile var id = 0; @Volatile var refuse = ""; @Volatile var beats = 0; @Volatile var lines = 0; @Volatile var fault = ""
+        private val open = java.util.concurrent.CopyOnWriteArrayList<java.net.Socket>()
+        init {
+            val cert = okhttp3.tls.HeldCertificate.Builder().commonName("cast").build()
+            server = okhttp3.tls.HandshakeCertificates.Builder().heldCertificate(cert).build().sslContext().serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket
+            kotlin.concurrent.thread(isDaemon = true) { while (!server.isClosed) { val s = runCatching { server.accept() }.getOrNull() ?: break; open += s; lines++; kotlin.concurrent.thread(isDaemon = true) { runCatching { talk(s) }.onFailure { fault = "$it" } } } }
+        }
+        fun drop() { open.forEach { runCatching { it.close() } }; open.clear() }
+        fun close() { server.close(); drop() }
+        private fun apps() = if (app.isEmpty()) "[]" else """[{"appId":"${if (app == "other") "ABC" else "CC1AD845"}","sessionId":"$app","transportId":"t-$app"}]"""
+        private fun talk(s: java.net.Socket) {
+            val i = java.io.DataInputStream(s.getInputStream()); val o = java.io.DataOutputStream(s.getOutputStream())
+            fun say(n: CastNote, text: String) { val b = CastNote(n.to, n.from, n.about, text).pack(); o.writeInt(b.size); o.write(b); o.flush() }
+            while (true) {
+                val b = ByteArray(i.readInt()); i.readFully(b); val n = CastNote.unpack(b); val m = org.json.JSONObject(n.text); val r = m.optInt("requestId")
+                fun house() = say(n, """{"type":"RECEIVER_STATUS","requestId":$r,"status":{"applications":${apps()},"volume":{"level":$level,"controlType":"attenuation"}}}""")
+                fun media() = say(n, """{"type":"MEDIA_STATUS","requestId":$r,"status":[{"mediaSessionId":$id,"playerState":"$state","currentTime":$pos,"idleReason":"$why","media":{"duration":200}}]}""")
+                when (n.about.substringAfterLast('.') + "/" + m.optString("type")) {
+                    "heartbeat/PING" -> { beats++; say(n, """{"type":"PONG"}""") }
+                    "receiver/GET_STATUS" -> house()
+                    "receiver/LAUNCH" -> { say(n, """{"type":"LAUNCH_STATUS","requestId":$r,"status":"USER_ALLOWED"}"""); app = "s${++id}"; house() }
+                    "receiver/SET_VOLUME" -> { level = m.getJSONObject("volume").getDouble("level"); house() }
+                    "receiver/STOP" -> { if (m.optString("sessionId") == app) { app = ""; state = "IDLE" }; house() }
+                    "media/GET_STATUS" -> media()
+                    "media/LOAD" -> m.getJSONObject("media").let {
+                        url = it.getString("contentId"); mime = it.getString("contentType"); title = it.getJSONObject("metadata").getString("title")
+                        if (refuse.isNotEmpty() && refuse in mime) say(n, """{"type":"LOAD_FAILED","requestId":$r}""") else { id++; pos = m.getDouble("currentTime"); state = "PLAYING"; why = ""; media() }
+                    }
+                    "media/PAUSE" -> { state = "PAUSED"; media() }; "media/PLAY" -> { state = "PLAYING"; media() }
+                    "media/STOP" -> { state = "IDLE"; why = "CANCELLED"; media() }; "media/SEEK" -> { pos = m.getDouble("currentTime"); media() }
+                }
+            }
+        }
+    }
+
+    private fun castsToAChromecast(c: androidx.media3.session.MediaController) {
+        val tv = Chromecast(); val d = CastDevice("Front Room TV", false, "cast://127.0.0.1:${tv.server.localPort}"); assertTrue(d.chrome)
+        val sound = wav(20); (1..3).forEach { i -> File(Session.app.filesDir, "music/s$i.flac").writeBytes(sound); Downloads.finished(song(i)) }
+        try {
+            Player.play((1..3).map(::song)); settle { Player.isPlaying }; Player.seekTo(5_000); settle { Player.position >= 5_000 }
+            // It carries on from the same place, with the right name and kind of sound.
+            Cast.pick(d); settle { tv.state == "PLAYING" && Player.isPlaying && Cast.volume == 40 }
+            assertEquals("Said: ${Player.toast}. Lines: ${tv.lines}. App: ${tv.app}. Fault: ${tv.fault}. ${org.robolectric.shadows.ShadowLog.getLogsForTag("Matazonic").takeLast(3).map { it.msg + " " + it.throwable?.stackTraceToString()?.take(1500) }}", "Song 1", tv.title); assertEquals("audio/flac", tv.mime); assertTrue("${tv.pos}", tv.pos >= 5); assertEquals(40, Cast.volume); assertFalse(Cast.onTv)
+            assertTrue(Cast.http.newCall(okhttp3.Request.Builder().url(tv.url).build()).execute().use { it.body!!.bytes() }.contentEquals(sound))
+            Player.seekTo(100_000); settle { tv.pos == 100.0 }; assertEquals(100.0, tv.pos, 0.0)
+            c.decreaseDeviceVolume(0); settle { tv.level < 0.39 }; assertEquals(0.37, tv.level, 0.001)
+            Player.toggle(); settle { tv.state == "PAUSED" }; assertEquals("PAUSED", tv.state); assertFalse(Player.isPlaying); Player.toggle(); settle { tv.state == "PLAYING" && Player.isPlaying }
+            // The end of a song brings the next one.
+            tv.why = "FINISHED"; tv.state = "IDLE"; settle { tv.title == "Song 2" && Player.title == "Song 2" && Player.isPlaying }; assertEquals("Song 2", tv.title); assertEquals("Song 2", Player.title)
+            // A blip in the Wi-Fi: it gets back in touch without starting anything again.
+            val before = tv.id; val lines = tv.lines; tv.pos = 60.0; tv.drop(); settle { tv.lines > lines && Player.position in 60_000..70_000 }
+            assertTrue(tv.lines > lines); assertEquals(before, tv.id); assertEquals("Front Room TV", Cast.active?.name)
+            // Something it can't open is asked for again as MP3.
+            tv.refuse = "flac"; Player.next(); settle { tv.state == "PLAYING" && tv.title == "Song 3" && tv.mime == "audio/mpeg" }; assertEquals("audio/mpeg", tv.mime); assertEquals("Song 3", Player.title)
+            // Back to the phone leaves the TV tidy.
+            Cast.stop(); settle { Cast.active == null && tv.app == "" }; assertNull(Cast.active); assertEquals("", tv.app); settle { Player.title == "Song 3" }
+            // Somebody else starting something there doesn't get talked over.
+            tv.refuse = ""; Cast.pick(d); settle { tv.state == "PLAYING" && Cast.active != null && Player.isPlaying }; tv.app = "other"; tv.drop(); settle { Cast.active == null }
+            assertNull(Cast.active); settle { !Player.isPlaying }; assertFalse(Player.isPlaying); Thread.sleep(300); assertEquals("other", tv.app)
+        } finally { tv.close(); Downloads.remove(listOf("s1", "s2", "s3")) }
     }
 
     /** A pretend car: looks through the library, picks things and asks for them out loud, without the app ever being on screen. */

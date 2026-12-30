@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 /**
- * Passes songs, books and covers on to a Wi-Fi speaker. Speakers can't sign in, often can't open https addresses, and can't
+ * Passes songs, books and covers on to a Wi-Fi speaker or Chromecast. They can't sign in, often can't open https addresses, and can't
  * see what's downloaded, so the phone fetches for them. Only runs while casting, behind an address nobody could guess.
  */
 class Relay(private val host: String) {
@@ -67,7 +67,7 @@ class Relay(private val host: String) {
     }
 
     private fun top(out: OutputStream, item: Item, partial: String?, length: Long?) {
-        val h = StringBuilder(if (partial != null) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n").append("Content-Type: ${item.mime}\r\nConnection: close\r\n")
+        val h = StringBuilder(if (partial != null) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n").append("Content-Type: ${item.mime}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n")
         partial?.let { h.append("Content-Range: $it\r\n") }
         if (length != null) h.append("Content-Length: $length\r\nAccept-Ranges: bytes\r\n")
         h.append("transferMode.dlna.org: ${if (item.mime.startsWith("image")) "Interactive" else "Streaming"}\r\ncontentFeatures.dlna.org: $DLNA\r\n\r\n")

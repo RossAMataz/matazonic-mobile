@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
@@ -182,7 +183,7 @@ class ScreensTest {
         Look.load(); Layout.load(); Recents.clear(); Qualities.clear()
     }
 
-    @After fun stop() { server.shutdown(); Player.hasMedia = false; Player.isBook = false; Player.current = null }
+    @After fun stop() { server.shutdown(); albumMenu = null; Player.hasMedia = false; Player.isBook = false; Player.current = null }
 
     private fun signIn() {
         Session.prefs.apply { this.server = url(); user = "test"; password = "pw"; absServer = url(); absUser = "test"; absToken = "tok" }
@@ -199,14 +200,40 @@ class ScreensTest {
 
     @Test fun signInWorks() {
         show(); wait("Sign in"); shot("signin")
+        // With both switched on it wants both addresses.
+        ui.onNodeWithText("Navidrome address").performTextInput(url()); ui.onNodeWithText("Sign in").performScrollTo().performClick(); wait("Enter your Audiobookshelf address, or switch Audiobooks off")
+        ui.onNodeWithText("Navidrome address").performTextClearance(); ui.onNodeWithText("Audiobooks").performScrollTo().performClick(); shot("signin-music")
+        assertTrue(ui.onAllNodesWithText("Audiobookshelf address").fetchSemanticsNodes().isEmpty())
         ui.onNodeWithText("Navidrome address").performTextInput(url())
         ui.onNodeWithText("Username").performTextInput("test"); ui.onNodeWithText("Password").performTextInput("pw")
         ui.onNodeWithText("Sign in").performClick()
         wait("Your mixes")
-        assertEquals("test", Session.prefs.user)
+        assertEquals("test", Session.prefs.user); assertEquals("music", Session.prefs.sides)
+        // Nothing about audiobooks is left on show.
+        assertTrue(ui.onAllNodesWithText("Audiobooks").fetchSemanticsNodes().isEmpty())
+    }
+    @Test fun audiobooksOnly() {
+        signIn(); Session.use(false, true); val n = Nav(); assertTrue(n.books); assertEquals(null, Session.api); assertTrue(Session.inside)
+        show(n); wait("Also on the go"); shot("books-only"); assertTrue(ui.onAllNodesWithText("Music").fetchSemanticsNodes().isEmpty()); asked.clear()
+        for (p in listOf(Page.Settings to "Downloads & storage", Page.Rows to "Add a row", Page.Playing to "Rewind after a break", Page.Storage to "Offline mode", Page.KeepSettings to "Books I'm listening to", Page.About to "Switched off", Page.Audio to "Bass")) { n.go(p.first); wait(p.second); n.back() }
+        for (t in listOf(Tab.Search, Tab.Library, Tab.Downloads, Tab.Home)) { n.tab(t); ui.waitForIdle() }
+        assertTrue("Asked the music server: ${asked.filter { "/rest/" in it }}", asked.none { "/rest/" in it })
+        // The last one can't be switched off, and music comes straight back with its login kept.
+        n.go(Page.Accounts); wait("Use Matazonic for"); shot("accounts-books"); ui.onAllNodesWithText("Audiobooks")[0].performClick(); ui.waitForIdle(); assertEquals("books", Session.prefs.sides); assertEquals("Keep at least one switched on", Player.toast)
+        ui.onAllNodesWithText("Music")[0].performClick(); until("both") { Session.sides == "both" && Session.api != null }; n.tab(Tab.Home); n.switch(false); wait("Your mixes")
+        // Signed out of it all, then in again with only audiobooks.
+        Session.prefs.signOut(); pageCache.clear(); n.reset(); Session.refresh(); wait("Sign in")
+        ui.onNodeWithText("Music").performScrollTo().performClick(); ui.waitForIdle(); assertTrue(ui.onAllNodesWithText("Navidrome address").fetchSemanticsNodes().isEmpty()); shot("signin-books")
+    }
+    @Test fun discoverMovesDown() {
+        val p = Session.prefs; val k = listOf(Kind.Shortcuts, Kind.Discover, Kind.Mixes, Kind.Forgotten, Kind.Newest); p.musicRows = Layout.encode(k.map { RowSpec(it.name, Source(it)) }); p.layoutVersion = 6; Layout.load()
+        assertEquals(listOf(Kind.Shortcuts, Kind.Mixes, Kind.Forgotten, Kind.Discover, Kind.Newest), Layout.music.map { it.source.kind })
+        // Only the once: after that it stays where it's put.
+        p.musicRows = Layout.encode(k.map { RowSpec(it.name, Source(it)) }); Layout.load(); assertEquals(k, Layout.music.map { it.source.kind })
+        val d = Layout.musicDefault().filter { it.on }.map { it.source.kind }; assertEquals(d.indexOf(Kind.Forgotten) + 1, d.indexOf(Kind.Discover))
     }
     @Test fun wrongPassword() {
-        show()
+        show(); ui.onNodeWithText("Audiobooks").performScrollTo().performClick()
         ui.onNodeWithText("Navidrome address").performTextInput(url())
         ui.onNodeWithText("Username").performTextInput("bad"); ui.onNodeWithText("Password").performTextInput("pw")
         ui.onNodeWithText("Sign in").performClick()
@@ -319,7 +346,7 @@ class ScreensTest {
             Cast.active = tv; Cast.volume = 7; Cast.maxVolume = 15
             show(Nav().apply { playerOpen = true }); wait("On Living Room"); shot("player-casting")
             ui.onNode(androidx.compose.ui.test.hasContentDescription("Playing on Living Room")).performClick(); wait("This phone")
-            Cast.devices.clear(); Cast.devices.addAll(listOf(tv, CastDevice("Bedroom Fire Stick", true, "http://127.0.0.1:2"), CastDevice("Kitchen speaker", false, "http://127.0.0.1:3")))
+            Cast.devices.clear(); Cast.devices.addAll(listOf(tv, CastDevice("Bedroom Fire Stick", true, "http://127.0.0.1:2"), CastDevice("Kitchen speaker", false, "http://127.0.0.1:3"), CastDevice("Front Room TV", false, "cast://127.0.0.1:4")))
             wait("Volume 46%"); sheet("cast")
         } finally { Cast.active = null; Cast.volume = -1; Cast.devices.clear() }
     }
@@ -494,7 +521,7 @@ class ScreensTest {
         hold(); until("songs known") { pageCache["album:al3"] != null }; repeat(8) { Thread.sleep(120); ui.waitForIdle() }; ui.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/screens/album-menu.png")
         for (t in listOf("Play", "Shuffle", "Play next", "Add to playlist", "Add to favourite albums", "Download", "Start album radio", "Go to artist")) assertTrue(t, ui.onAllNodes(hasText(t)).fetchSemanticsNodes().isNotEmpty())
         // All nine songs go in the playlist, not just one.
-        ui.onNodeWithText("Add to playlist").performClick(); wait("New playlist"); ui.onNodeWithText("Test Playlist").performClick(); until("added") { asked.any { "/rest/updatePlaylist" in it && "playlistId=p1" in it && (1..9).all { i -> "songIdToAdd=s$i" in it } } }; assertEquals(null, albumMenu)
+        ui.onNodeWithText("Add to playlist").performClick(); wait("New playlist"); wait("Test Playlist"); ui.onNodeWithText("Test Playlist").performClick(); until("added") { asked.any { "/rest/updatePlaylist" in it && "playlistId=p1" in it && (1..9).all { i -> "songIdToAdd=s$i" in it } } }; assertEquals(null, albumMenu)
         hold(); ui.onNodeWithText("Add to favourite albums").performScrollTo().performClick(); until("favourite") { asked.any { "/rest/star" in it && "albumId=al3" in it } }
         hold(); ui.onNodeWithText("Go to artist").performScrollTo().performClick(); until("artist") { n.pages.lastOrNull() == Page.ArtistPage("ar3", "Test Artist 3") }
     }
@@ -570,7 +597,7 @@ class ScreensTest {
     @Test fun topFiveJoinsAnOldLayout() {
         val p = Session.prefs; val old = listOf(RowSpec("a", Source(Kind.Newest)), RowSpec("b", Source(Kind.Random), on = false))
         p.musicRows = Layout.encode(old); p.layoutVersion = 2; Layout.load()
-        assertEquals(listOf(RowSpec("Discover", Source(Kind.Discover)), RowSpec("MusicYear", Source(Kind.MusicYear))) + old + listOf(Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten).map { RowSpec(it.name, Source(it)) }, Layout.music)
+        assertEquals(listOf(RowSpec("MusicYear", Source(Kind.MusicYear))) + old + listOf(Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten, Kind.Discover).map { RowSpec(it.name, Source(it)) }, Layout.music)
         Layout.save(false, old); Layout.load(); assertEquals(old, Layout.music)
     }
     @Test fun ownMixCovers() {

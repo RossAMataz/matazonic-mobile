@@ -1,5 +1,5 @@
 <p>Matazonic Mobile is a free, open-source player for your own <b>Navidrome</b> (Subsonic / OpenSubsonic) and <b>Audiobookshelf</b> servers, with two home screens you switch between: Music and Audiobooks.</p>
 <p><b>Music</b>: genre mixes, playlists, favourites, search, artist and song mixes, synced lyrics, downloads with an offline mode, and quality badges for 24-bit albums.</p>
 <p><b>Audiobooks and podcasts</b>: downloads, chapters, speed, bookmarks, series, listening stats and a yearly review, with your place kept in sync.</p>
-<p><b>Sound</b>: 10-band equaliser, headphone correction, crossfeed, ReplayGain, night mode, hi-res output and more. Play to a TV running Matazonic or a DLNA speaker.</p>
+<p><b>Sound</b>: 10-band equaliser, headphone correction, crossfeed, ReplayGain, night mode, hi-res output and more. Play to a TV running Matazonic, a Chromecast or a DLNA speaker.</p>
 <p>No ads, no accounts, no tracking.</p>

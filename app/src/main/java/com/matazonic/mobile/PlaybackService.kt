@@ -78,6 +78,8 @@ object Sound {
     @Volatile var problem = ""
     /** True while a book that failed is being given another go. */
     @Volatile var recovering = false
+    /** True while one song is running over the next, so the button doesn't blink as the player moves on. */
+    @Volatile var mixing = false
 
     /** Plain words for the person, and exact ones for the About page. */
     fun explain(e: Throwable): Pair<String, String> {
@@ -117,39 +119,72 @@ object Sound {
         .firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
 }
 
+/** A quick fade at an exact spot in a song: up from silence, or down to it. */
+class Gate(val atMs: Long, val rising: Boolean) {
+    /** How loud it should be [ms] into the song. */
+    fun level(ms: Double): Double { val x = ((ms - atMs) / LONG).coerceIn(0.0, 1.0); return if (rising) x else 1 - x }
+    companion object { const val LONG = 80L }
+}
+
 /** Runs the sound engine inside the player. */
 @androidx.annotation.OptIn(UnstableApi::class)
 class EffectsProcessor : BaseAudioProcessor() {
     @Volatile var settings = DspSettings()
     private var using: DspSettings? = null
     private var dsp: Dsp? = null
+    /** Changing hands between two players is done here, to the sample, as a phone's own volume control can be a moment late. */
+    @Volatile var gate: Gate? = null
+    /** False for sound that goes past the engine untouched, such as hi-res output. */
+    @Volatile var working = false; private set
+    /** Where in the song the next piece of sound belongs. */
+    var stamp = C.TIME_UNSET
+    private var seen = C.TIME_UNSET
+    private var ms = 0.0
 
     override fun onConfigure(input: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
-        if (input.encoding == C.ENCODING_PCM_16BIT && input.channelCount in 1..2) input else AudioProcessor.AudioFormat.NOT_SET
+        if (input.encoding == C.ENCODING_PCM_16BIT && input.channelCount in 1..2) { working = true; input } else { working = false; AudioProcessor.AudioFormat.NOT_SET }
 
-    override fun onFlush() { using = null }
-    override fun onReset() { using = null; dsp = null }
+    override fun onFlush() { using = null; seen = C.TIME_UNSET }
+    override fun onReset() { using = null; dsp = null; working = false; seen = C.TIME_UNSET }
 
     override fun queueInput(input: ByteBuffer) {
         val size = input.remaining()
         if (size == 0) return
         val out = replaceOutputBuffer(size)
         val s = settings
-        if (s.idle) { out.put(input); out.flip(); return }
-        if (s !== using) { using = s; dsp = Dsp(inputAudioFormat.sampleRate, s) }
-        val d = dsp!!
-        input.order(ByteOrder.nativeOrder())
-        fun pcm(v: Double) = (v * 32768).roundToInt().coerceIn(-32768, 32767).toShort()
-        if (inputAudioFormat.channelCount == 2) while (input.remaining() >= 4) {
-            d.l = input.short / 32768.0; d.r = input.short / 32768.0; d.run()
-            out.putShort(pcm(d.l)); out.putShort(pcm(d.r))
-        } else while (input.remaining() >= 2) {
-            d.l = input.short / 32768.0; d.r = d.l; d.run()
-            out.putShort(pcm((d.l + d.r) / 2))
+        if (s.idle) out.put(input) else {
+            if (s !== using) { using = s; dsp = Dsp(inputAudioFormat.sampleRate, s) }
+            val d = dsp!!
+            input.order(ByteOrder.nativeOrder())
+            fun pcm(v: Double) = (v * 32768).roundToInt().coerceIn(-32768, 32767).toShort()
+            if (inputAudioFormat.channelCount == 2) while (input.remaining() >= 4) {
+                d.l = input.short / 32768.0; d.r = input.short / 32768.0; d.run()
+                out.putShort(pcm(d.l)); out.putShort(pcm(d.r))
+            } else while (input.remaining() >= 2) {
+                d.l = input.short / 32768.0; d.r = d.l; d.run()
+                out.putShort(pcm((d.l + d.r) / 2))
+            }
+            input.position(input.limit())
         }
-        input.position(input.limit())
         out.flip()
+        if (stamp != C.TIME_UNSET && stamp != seen) { seen = stamp; ms = stamp / 1000.0 }
+        val each = 1000.0 / inputAudioFormat.sampleRate; val frame = 2 * inputAudioFormat.channelCount
+        val g = gate; val n = out.remaining() / frame
+        // Nothing to do while it's all at full volume.
+        if (g != null && (g.level(ms) < 1 || g.level(ms + n * each) < 1)) for (i in 0 until n) {
+            val v = g.level(ms + i * each)
+            for (k in 0 until inputAudioFormat.channelCount) { val at = out.position() + i * frame + k * 2; out.putShort(at, (out.getShort(at) * v).roundToInt().toShort()) }
+        }
+        ms += n * each
     }
+}
+
+/** Tells the engine which part of the song each piece of sound is. */
+@androidx.annotation.OptIn(UnstableApi::class)
+private class TimedSink(sink: AudioSink, private val fx: EffectsProcessor) : androidx.media3.exoplayer.audio.ForwardingAudioSink(sink) {
+    private var offset = 0L
+    override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) { offset = outputStreamOffsetUs; super.setOutputStreamOffsetUs(outputStreamOffsetUs) }
+    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean { fx.stamp = presentationTimeUs - offset; return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount) }
 }
 
 /** Streamed songs kept on the phone, so playing them again uses no data. */
@@ -188,6 +223,10 @@ private class PickSource(private val cached: DataSource?, private val plain: Dat
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
     companion object {
+        /** How long before an overlap the second player is loaded, how long before it's set off, and how long the change of hands takes. */
+        private const val READY = 12_000L
+        private const val LEAD = 8_000L
+        private const val SWAP = Gate.LONG
         /** The running player, for moving the sound to another device and back. */
         var live: PlaybackService? = null
             private set
@@ -336,7 +375,7 @@ class PlaybackService : MediaLibraryService() {
         val hiRes = prefs.hiRes && !prefs.bitPerfect
         return object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                DefaultAudioSink.Builder(context).setEnableFloatOutput(hiRes).setEnableAudioTrackPlaybackParams(hiRes).setAudioProcessors(arrayOf(fx)).build()
+                TimedSink(DefaultAudioSink.Builder(context).setEnableFloatOutput(hiRes).setEnableAudioTrackPlaybackParams(hiRes).setAudioProcessors(arrayOf(fx)).build(), fx)
         }
     }
 
@@ -353,7 +392,7 @@ class PlaybackService : MediaLibraryService() {
             .build()
         p.addListener(object : M3.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { if (!crossing) dropTail(); applyItem(); refreshButtons(); listenAhead() }
-            override fun onPlayWhenReadyChanged(on: Boolean, reason: Int) { if (tailOn) tail?.playWhenReady = on }
+            override fun onPlayWhenReadyChanged(on: Boolean, reason: Int) { if (tailOn || gated) tail?.playWhenReady = on else if (!on && tail != null) { dropTail(); mixFor = null } }
             override fun onShuffleModeEnabledChanged(on: Boolean) = refreshButtons()
             override fun onPlayerError(e: androidx.media3.common.PlaybackException) { dropTail(); recover(p, e) }
             override fun onPlaybackStateChanged(state: Int) { if (state == M3.STATE_READY) Sound.recovering = false }
@@ -407,7 +446,8 @@ class PlaybackService : MediaLibraryService() {
         val play = from.playWhenReady; val repeat = from.repeatMode
         val to: CastLink = if (d.tv) TvLink(d) else {
             val ip = Cast.localIp() ?: run { Player.toast = "Connect to your Wi-Fi first"; return }
-            SpeakerLink(d, runCatching { Relay(ip) }.getOrElse { Player.toast = "Couldn't get ready to cast"; return })
+            val relay = runCatching { Relay(ip) }.getOrElse { Player.toast = "Couldn't get ready to cast"; return }
+            if (d.chrome) ChromeLink(d, relay) else SpeakerLink(d, relay)
         }
         letGo(tellThem = true)
         Cast.active = d
@@ -486,6 +526,10 @@ class PlaybackService : MediaLibraryService() {
         val doze = if (sleep != null && prefs.sleepFade) ((sleep - System.currentTimeMillis()) / 30_000f).coerceIn(0f, 1f) else 1f
         v *= doze
         if (tailOn) { val (going, coming) = Mixing.levels(mixPart()); v *= coming; tail?.volume = (tailGain * ramp * doze * going).coerceIn(0f, 1f) }
+        else tail?.let {
+            // Never quite silent, as phones can be slow to wake something that is.
+            it.volume = (if (tailFx?.working == true) v else v * swap.coerceAtLeast(0.0005f)).coerceIn(0f, 1f); v *= 1 - swap
+        }
         exo.volume = v.coerceIn(0f, 1f)
     }
 
@@ -512,8 +556,36 @@ class PlaybackService : MediaLibraryService() {
     private var mix: MixPlan? = null
     private var mixFor: String? = null
     private var ahead: kotlinx.coroutines.Job? = null
+    private val lineUp by lazy { LineUp().apply { learnt = prefs.lineUp } }
+    private var jumped = false
+    /** Where the second player starts from, how far ahead it sets off, and since when it's been running (0 when it isn't). */
+    private var tailFrom = 0L
+    private var tailEarly = 0L
+    private var tailSince = 0L
+    private var tailLooked = false
+    private var tailAgain = false
+    private var tailTries = 0
+    private var holdUntil = 0L
+    private val gaps = ArrayDeque<Long>()
+    /** How far apart the two were when the sound changed hands. */
+    internal var apart = 0L; private set
+    /** How much of the old song is coming from the second player, 0 to 1, and when that began. */
+    private var swap = 0f
+    private var swapSince = 0L
+    /** True once the old song has been told, inside the engine, where to stop. */
+    private var gated = false
+    private var gateLate = 0L
 
-    private fun dropTail() { val t = tail; tail = null; tailFx = null; if (tailOn) { tailOn = false; if (this::exo.isInitialized) applyVolume() }; t?.release() }
+    private fun dropTail() {
+        val t = tail; val was = t != null; val undo = gated; tail = null; tailFx = null; tailOn = false; swap = 0f; swapSince = 0L; gated = false; Sound.mixing = false
+        effects.gate = null
+        if (was && this::exo.isInitialized) {
+            // Changed our minds with the silence already on its way to the speaker, so fetch that bit again.
+            val m = mix; if (undo && m != null && exo.currentPosition > m.at - 1_200 && exo.playerError == null) exo.seekTo(exo.currentPosition)
+            applyVolume()
+        }
+        t?.release()
+    }
     private fun mixPart(): Float { val t = tail ?: return 1f; val m = mix ?: return 1f; return (t.currentPosition - m.at) / m.length.toFloat() }
 
     /** Automix needs to know how these songs begin and end. */
@@ -544,25 +616,72 @@ class PlaybackService : MediaLibraryService() {
         // Decided close to the end, by when the shape of the song is known and the queue has settled.
         if (long - at > 45_000) return 500
         val key = "${exo.currentMediaItemIndex}:${exo.currentMediaItem?.mediaId}>${exo.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let { exo.getMediaItemAt(it).mediaId }}:$long:${Player.sleepAtEnd}:${exo.repeatMode}"
-        if (key != mixFor) { dropTail(); mixFor = key; mix = planMix() }
+        if (key != mixFor) { dropTail(); mixFor = key; mix = planMix(); tailTries = 0; tailLooked = false; jumped = false }
         val m = mix ?: return 500
         val wait = ((m.at - at) / exo.playbackParameters.speed).toLong()
-        if (wait > 9_000) return min(500L, wait - 9_000)
+        if (wait > READY) { if (tail != null) dropTail(); return min(500L, wait - READY) }
         // Too late, usually because you moved past it. The songs just follow on this time.
-        if (wait < -150) { dropTail(); mix = null; return 500 }
-        val t = tail ?: startTail(m).also { tail = it }
-        if (wait > 0) return min(wait, 500L).coerceAtLeast(5)
-        if (t.playbackState != M3.STATE_READY) return 10
-        tailGain = gain; t.volume = (gain * ramp).coerceIn(0f, 1f); t.playbackParameters = exo.playbackParameters; t.play()
-        tailOn = true; crossing = true
-        try { exo.seekToNextMediaItem() } finally { crossing = false }
-        return 10
+        if (wait < -150 && swapSince == 0L) { dropTail(); mix = null; return 500 }
+        // Some streams can't be joined part-way through, so don't keep asking.
+        if (tail == null) {
+            // Joined late, usually because you jumped near the end. Lining up takes a few seconds, so overlap a bit later, or not at all.
+            val need = (4_500 * exo.playbackParameters.speed).toLong()
+            if ((tailTries == 0 || jumped) && m.at - at < need) { jumped = false; tailTries++; val later = at + need; mix = if (long - later < 1_500) null else MixPlan(later, min(m.length, long - later)); return 5 }
+            if (++tailTries > 4) { mix = null; return 500 }
+        }
+        val t = tail ?: startTail(m, at).also { tail = it }
+        val now = android.os.SystemClock.uptimeMillis()
+        if (t.playerError != null) { dropTail(); return 10 }
+        val inside = tailFx?.working == true
+        if (swapSince > 0) {
+            // Both are saying the same thing, so one goes down as the other comes up. The last few milliseconds let the quiet reach the speaker.
+            swap = if (gated) 0f else ((now - swapSince) / SWAP.toFloat()).coerceAtMost(1f)
+            if (now - swapSince < SWAP + 40) return 10
+            tailOn = true; crossing = true; swap = 0f; swapSince = 0L; gated = false; effects.gate = null; Sound.mixing = true
+            try { exo.seekToNextMediaItem() } finally { crossing = false }
+            return 10
+        }
+        if (tailSince == 0L) {
+            if (at > tailFrom + 300) { dropTail(); return 10 }   // it took too long to load
+            if (t.playbackState != M3.STATE_READY || at < tailFrom - tailEarly) return (tailFrom - tailEarly - at).coerceIn(5, 200)
+            t.playbackParameters = exo.playbackParameters; t.skipSilenceEnabled = exo.skipSilenceEnabled
+            t.play(); tailSince = now; return 20
+        }
+        if (holdUntil > 0) { if (now < holdUntil) return (holdUntil - now).coerceIn(1, 20); holdUntil = 0L; t.play(); tailSince = now; gaps.clear(); return 20 }
+        val gap = ((t.currentPosition - at) / exo.playbackParameters.speed).toLong()
+        // You moved about in the song, or it stopped to load, so begin again.
+        if (now - tailSince > 600 && kotlin.math.abs(gap) > 600) { dropTail(); jumped = true; return 10 }
+        gaps.addLast(gap); if (gaps.size > 10) gaps.removeFirst()
+        // Sound is handed to the phone a little way ahead, so the old song has to be told in good time.
+        if (!gated && inside && effects.working && t.isPlaying && wait in 900..1_500 && gaps.size >= 5) {
+            // If they're a hair apart, the old song goes down exactly as the other is heard coming up.
+            gateLate = -(gaps.average() * exo.playbackParameters.speed).toLong().coerceIn(-100, 100); gated = true; effects.gate = Gate(m.at + gateLate, rising = false)
+        }
+        if (wait <= (if (gated) -gateLate.coerceAtLeast(0) else if (inside) 0L else SWAP)) {
+            if (!t.isPlaying) return 10
+            apart = gaps.average().toLong(); tailGain = gain; swapSince = now; if (prefs.lineUp != lineUp.learnt) prefs.lineUp = lineUp.learnt; return 10
+        }
+        // Phones take a second or so to be sure exactly where they are.
+        if (now - tailSince > 1_500 && gaps.size == 10) {
+            val g = gaps.average().toLong()
+            if (!tailLooked) { tailLooked = true; lineUp.started(tailEarly, g); if (g < -15 && wait > 2_600) { dropTail(); return 10 } }
+            val h = lineUp.hold(g, wait)
+            if (h > 0) { t.pause(); holdUntil = now + h; return h.coerceIn(1, 20) }
+            // Still out, and now it's known how slow this phone is to start, so try once more from fresh.
+            if (g > 35 && !tailAgain && wait > 2_600) { dropTail(); return 10 }
+            tailSince = now // near enough; look again in a while
+        }
+        return min(wait - if (inside) 0L else SWAP, 20L).coerceAtLeast(5)
     }
 
-    private fun startTail(m: MixPlan): ExoPlayer {
-        val fx = EffectsProcessor().also { it.settings = effects.settings; tailFx = it }
+    /** Gets the same song ready in a second player, silent, a few seconds before it's needed. */
+    private fun startTail(m: MixPlan, at: Long): ExoPlayer {
+        val fx = EffectsProcessor().also { it.settings = effects.settings; it.gate = Gate(m.at, rising = true); tailFx = it }
+        tailFrom = maxOf(m.at - LEAD, at + 700); tailAgain = tailLooked; tailEarly = lineUp.early(m.at - tailFrom, tailAgain); tailSince = 0L; tailLooked = false; holdUntil = 0L; gaps.clear()
+        // The next cover too, so it's there the moment the song changes.
+        exo.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let { exo.getMediaItemAt(it).mediaMetadata.artworkUri }?.let { coil.Coil.imageLoader(this).enqueue(coil.request.ImageRequest.Builder(this).data(it.toString()).size(coil.size.Size.ORIGINAL).build()) }
         return ExoPlayer.Builder(this, renderers(fx)).setMediaSourceFactory(DefaultMediaSourceFactory(sources())).setAudioAttributes(attributes, false).setWakeMode(C.WAKE_MODE_NETWORK).build().apply {
-            volume = 0f; exo.currentMediaItem?.let { setMediaItem(it, m.at) }; prepare()
+            volume = 0f; exo.currentMediaItem?.let { setMediaItem(it, tailFrom) }; prepare()
         }
     }
 

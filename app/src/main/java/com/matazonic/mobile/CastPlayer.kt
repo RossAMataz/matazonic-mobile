@@ -71,7 +71,7 @@ class CastPlayer(private val link: CastLink, private val name: String, start: Li
                 if (mine != turn) return@launch
                 try { link.load(list.map { it.item }, at, ms, want); loadedAt = clock(); quietUntil = clock() + if (link.keepsQueue) 1500 else 0 }
                 catch (e: CancellationException) { throw e }
-                catch (e: Exception) { if (mine == turn) failed((e as? CastException)?.message ?: "Couldn't reach $name") }
+                catch (e: Exception) { android.util.Log.w("Matazonic", "Cast load failed", e); if (mine == turn) failed((e as? CastException)?.message ?: "Couldn't reach $name") }
             }
         }
     }
@@ -129,10 +129,11 @@ class CastPlayer(private val link: CastLink, private val name: String, start: Li
         val since = clock() - loadedAt
         if (h.durMs > 0) length = h.durMs
         when {
+            h.broken -> failed("$name couldn't play this")
             h.playing -> { state = M3.STATE_READY; put(if (h.posMs > 0) h.posMs else place()); moving = true; want = true; begun = true }
             h.stopped && begun -> {
                 val end = known(length)
-                if (end == null || place() > end - 7000) finished()
+                if (h.ended || end == null || place() > end - 7000) finished()
                 else { put(place()); want = false; moving = false; empty = true; state = M3.STATE_READY }
             }
             h.stopped -> if (since > 15_000) failed("$name couldn't play this")

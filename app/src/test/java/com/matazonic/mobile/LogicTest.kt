@@ -241,4 +241,11 @@ class LogicTest {
         assertTrue(Handoff.worthIt(q("Matazonic"), "a", 0, "", now)); assertFalse(Handoff.worthIt(q(Handoff.ME), "a", 0, "", now)); assertFalse(Handoff.worthIt(q("Matazonic"), "b", 55_000, "", now))
         assertTrue(Handoff.worthIt(q("Matazonic"), "b", 5_000, "", now)); assertFalse(Handoff.worthIt(q("Matazonic"), "a", 0, "2026-12-29T20:00:00.05Z", now)); assertFalse(Handoff.worthIt(q("Matazonic", "2026-11-29T20:00:00Z"), "a", 0, "", now))
     }
+    @Test fun castMessagesPack() {
+        val n = CastNote("sender-0", "receiver-0", "urn:x-cast:com.google.cast.receiver", """{"type":"LAUNCH","name":"Björk ${"x".repeat(300)}"}"""); assertEquals(n, CastNote.unpack(n.pack()))
+        // The opening bytes every Chromecast expects: version 0, then who it's from.
+        assertEquals(listOf(8, 0, 18, 8, 's'.code), n.pack().take(5).map { it.toInt() })
+        for (bad in listOf(byteArrayOf(18, 100, 1), byteArrayOf(13, 1, 2, 3, 4))) assertTrue(runCatching { CastNote.unpack(bad) }.isFailure)
+        val down = Gate(1_000, false); val up = Gate(1_000, true); for (t in 980..1_060) assertEquals(1.0, down.level(t.toDouble()) + up.level(t.toDouble()), 1e-9)
+    }
 }

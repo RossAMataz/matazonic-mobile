@@ -156,6 +156,8 @@ object Ic {
     val up = icon("M5 15l7-7l7 7")
     val grip = icon("M5 8h14M5 12h14M5 16h14")
     val edit = icon("M4 20h4L19 9l-4-4L4 16zM13 7l4 4")
+    val note = icon("M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z")
+    val book = icon("M4 19.5V5a2 2 0 0 1 2-2h14v14H6.5a2.5 2.5 0 0 0 0 5H20v-5")
     val sound = icon("M4 9h4l5-4v14l-5-4H4zM16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11")
     val person = icon("M12 4a4 4 0 1 0 0 8a4 4 0 0 0 0-8zM4.5 20c.5-4 3.5-6 7.5-6s7 2 7.5 6")
     val info = icon("M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 11v5M12 8h.01")

@@ -1,0 +1,8 @@
+New
+- Use the app for music, audiobooks or both: choose when you sign in, or later in Settings, Accounts
+- Your mixes take the main stage, with a bigger, brighter row on the music home screen
+- Chromecast: play music and audiobooks on Chromecasts, Google TVs and Google speakers
+
+Better
+- Discover now sits below Forgotten music
+- No gap or blinking as one song crosses over to the next

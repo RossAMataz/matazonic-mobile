@@ -96,7 +96,7 @@ private fun CastSheet(close: () -> Unit) {
         SheetRow(Ic.phone, "This phone", Cast.active == null) { if (Cast.active != null) Cast.stop(); close() }
         Cast.devices.forEach { d ->
             val on = d.address == Cast.active?.address
-            SheetRow(if (d.tv) Ic.tv else Ic.sound, d.name, on, if (on) "Playing" else if (!d.tv) "Speaker" else if (d.token.isBlank()) "Pair" else "Matazonic TV") { asked = d.address; Cast.pick(d); if (!on && (!d.tv || d.token.isNotBlank())) close() }
+            SheetRow(if (d.tv) Ic.tv else if (d.chrome) Ic.cast else Ic.sound, d.name, on, if (on) "Playing" else if (d.chrome) "Chromecast" else if (!d.tv) "Speaker" else if (d.token.isBlank()) "Pair" else "Matazonic TV") { asked = d.address; Cast.pick(d); if (!on && (!d.tv || d.token.isNotBlank())) close() }
         }
         if (Cast.active != null && Cast.volume >= 0) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -108,7 +108,7 @@ private fun CastSheet(close: () -> Unit) {
         }
         if (Cast.looking) Row(Modifier.padding(horizontal = 22.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) { CircularProgressIndicator(Modifier.size(20.dp), color = Accent, strokeWidth = 2.5.dp); Txt("Looking on your Wi-Fi…", 14.sp, color = Muted) }
         else {
-            if (Cast.devices.isEmpty()) Txt("Nothing found. TVs need Matazonic open, and everything has to be on the same Wi-Fi as this phone.", 14.sp, color = Muted, lines = 4, modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
+            if (Cast.devices.isEmpty()) Txt("Nothing found. Everything has to be on the same Wi-Fi as this phone, and Matazonic has to be open on a TV that uses it.", 14.sp, color = Muted, lines = 4, modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
             SheetRow(Ic.update, "Look again") { Cast.look() }
         }
         Txt("The equaliser, speed and other sound settings only work on this phone.", 12.sp, color = Muted, lines = 2, modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))

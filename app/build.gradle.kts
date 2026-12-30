@@ -24,8 +24,8 @@ android {
         applicationId = "com.matazonic.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 32
-        versionName = "0.17.1"
+        versionCode = 35
+        versionName = "0.18.1"
     }
     flavorDimensions += "edition"
     productFlavors {
@@ -82,7 +82,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     testOptions { unitTests.isReturnDefaultValues = true; unitTests.isIncludeAndroidResources = true
-        unitTests.all { it.systemProperty("roborazzi.test.record", "true"); it.maxHeapSize = "2g"; it.setForkEvery(1L); it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } } }
+        unitTests.all { it.systemProperty("roborazzi.test.record", "true"); it.maxHeapSize = "2g"; it.setForkEvery(1L); it.jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED"); it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } } }
     buildFeatures { compose = true; buildConfig = true }
 }
 
@@ -106,6 +106,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     testImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("io.github.takahirom.roborazzi:roborazzi:1.36.0")

@@ -92,7 +92,7 @@ object Layout {
     /** Width of the covers in the sideways rows. */
     val coverDp: Int get() = when (cover) { "small" -> 104; "large" -> 172; else -> 132 }
 
-    fun musicDefault() = listOf(Kind.Shortcuts, Kind.Discover, Kind.MusicYear, Kind.Mixes, Kind.Newest, Kind.Recent, Kind.Frequent, Kind.Random, Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten).map { RowSpec(it.name, Source(it)) } +
+    fun musicDefault() = listOf(Kind.Shortcuts, Kind.MusicYear, Kind.Mixes, Kind.Newest, Kind.Recent, Kind.Frequent, Kind.Random, Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten, Kind.Discover).map { RowSpec(it.name, Source(it)) } +
         listOf(Kind.FavAlbums, Kind.Playlists).map { RowSpec(it.name, Source(it), on = false) }
 
     fun booksDefault() = listOf(Kind.BookContinue, Kind.BookShortcuts, Kind.BookStats, Kind.BookGoing, Kind.BookNewest, Kind.BookPopular).map { RowSpec(it.name, Source(it)) } +
@@ -112,17 +112,24 @@ object Layout {
             val year = if (mine.any { it.source.kind == Kind.MusicYear }) mine else mine.toMutableList().apply { add(indexOfFirst { it.source.kind == Kind.Shortcuts } + 1, RowSpec(Kind.MusicYear.name, Source(Kind.MusicYear))) }
             if (p.layoutVersion >= 4) year.also { p.musicRows = encode(it) }
             else (year + (if (p.layoutVersion >= 3) listOf(Kind.Forgotten) else listOf(Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten)).filter { k -> mine.none { it.source.kind == k } }.map { RowSpec(it.name, Source(it)) }).also { p.musicRows = encode(it) }
-        }?.let { mine -> if (p.layoutVersion >= 6 || mine.any { it.source.kind == Kind.Discover }) mine else mine.toMutableList().apply { add(indexOfFirst { it.source.kind == Kind.Shortcuts } + 1, RowSpec(Kind.Discover.name, Source(Kind.Discover))) }.also { p.musicRows = encode(it) } } ?: musicDefault()
+        }?.let { mine -> if (p.layoutVersion >= 6 || mine.any { it.source.kind == Kind.Discover }) mine else mine.toMutableList().apply { add(indexOfFirst { it.source.kind == Kind.Shortcuts } + 1, RowSpec(Kind.Discover.name, Source(Kind.Discover))) }.also { p.musicRows = encode(it) } }?.let { mine -> if (p.layoutVersion >= 7) mine else discoverLower(mine).also { p.musicRows = encode(it) } } ?: musicDefault()
         books = decode(p.bookRows)?.let { mine ->
             // A layout saved before this row existed gets it once, under the shortcuts. Removing it afterwards sticks.
             if (p.layoutVersion >= 1 || mine.any { it.source.kind == Kind.BookStats }) mine
             else mine.toMutableList().apply { add(indexOfFirst { it.source.kind == Kind.BookShortcuts } + 1, RowSpec(Kind.BookStats.name, Source(Kind.BookStats))) }.also { p.bookRows = encode(it) }
         }?.let { mine -> if (p.layoutVersion >= 2) mine else withPopular(mine).also { p.bookRows = encode(it) } } ?: booksDefault()
-        p.layoutVersion = 6
+        p.layoutVersion = 7
         tiles = runCatching { JSONArray(p.shortcuts).objects().mapNotNull(Source::of) }.getOrNull()?.takeIf { it.isNotEmpty() }
         recentTiles = p.shortcutsShow == "recent"
         chips = p.libraryChips; tileCount = p.shortcutCount; cover = p.coverSize; columns = p.gridColumns; bookColumns = p.bookColumns; tabNames = p.tabNames
         badges = p.qualityBadges; neonCovers = p.neonCovers
+    }
+
+    /** Discover started out near the top. It now sits under the forgotten music, and can still be dragged anywhere. */
+    fun discoverLower(rows: List<RowSpec>): List<RowSpec> {
+        val d = rows.firstOrNull { it.source.kind == Kind.Discover } ?: return rows
+        val rest = rows - d; val i = rest.indexOfFirst { it.source.kind == Kind.Forgotten }
+        return if (i < 0) rest + d else rest.take(i + 1) + d + rest.drop(i + 1)
     }
 
     /** The popular books take the place of the new podcast episodes, wherever you'd put them. That row can still be added back. */

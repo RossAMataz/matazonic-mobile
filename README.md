@@ -23,6 +23,7 @@ These use made-up albums and accounts.
 ## Features
 
 - **Two home screens**: switch between Music and Audiobooks with one tap
+- **Music, audiobooks or both**: choose what you want the app for when you sign in, and only see that. Change it whenever you like in Settings → Accounts
 - **Your top 5**: your most played songs and albums, at the bottom of the music home screen
 - **Music**: library picker, genre mixes, recently added and played, playlists, favourites, search, artist and song mixes, queue, synced lyrics
 - **Import playlists**: paste or share a public playlist link from Spotify, YouTube Music, Deezer, Apple Music or TIDAL, or choose a CSV, TSV, M3U, XSPF or text file, and make the same playlist from your own songs, with its picture (Navidrome 0.61 or newer)
@@ -49,11 +50,9 @@ These use made-up albums and accounts.
 - **Your own layout**: reorder, hide and rename home rows, show what you played last or choose your own shortcuts, and add rows for an artist, genre, decade, library, playlist, author or series
 - **Sound**: 10-band equaliser with presets, AutoEQ headphone correction, bass and treble, crossfeed, stereo width, balance, mono, limiter, night mode, ReplayGain, fades, skip silence, speed and pitch, hi-res output, and Android 14 bit-perfect USB (experimental)
 - **Streaming**: original quality or converted, set separately for Wi-Fi and mobile data; cached so repeats use no data; sleep timer
-- **Play elsewhere**: send music and audiobooks to a TV running Matazonic, or to a DLNA Wi-Fi speaker, and control them from the phone, its lock screen and its volume keys
+- **Play elsewhere**: send music and audiobooks to a TV running Matazonic, a Chromecast, Google TV or Google speaker, or a DLNA Wi-Fi speaker, and control them from the phone, its lock screen and its volume keys
 - **Themes**: Retro, Dark, Light, Cool, Warm, Glass, Suzi Mode, Spoti, Applify, Bhoys, Xmas, Loot Run, Red Dawn and Thorns & Stars, or your own picture, with your own main colour
 - **Updates itself** from this page, if you let it
-
-Not there yet: Chromecast.
 
 ## Install
 
