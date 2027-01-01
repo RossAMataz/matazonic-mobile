@@ -52,6 +52,8 @@ class ScreensTest {
     private fun list(n: Int, f: (Int) -> String) = (1..n).joinToString(",", "[", "]") { f(it) }
     private fun book(i: Int, title: String) = """{"id":"b$i","mediaType":"book","media":{"duration":40000,"metadata":{"title":"$title","authorName":"Test Author $i"}}}"""
     private var finishedSome = false
+    /** The day it is on the pretend audiobook server. */
+    private var today = java.time.LocalDate.now()
     private var emptyYear = false
     private var mixedQuality = false
     private var manyBooks = false
@@ -106,6 +108,7 @@ class ScreensTest {
             "/rest/getSimilarSongs?" in path -> sub(""","similarSongs":{"song":${list(8) { song(it + 20) }}}""")
             oldPlays && path.startsWith("/api/song?") -> (1..12).joinToString(",", "[", "]") { """{"id":"o$it","title":"Old Song $it","artist":"Test Artist","album":"Test Album 1","albumId":"al$it","duration":200,"playCount":${90 - it},"playDate":"${java.time.OffsetDateTime.now().minusDays(if (it == 1) 2L else 200L + it * 30)}"}""" }
             oldPlays && "/rest/getRandomSongs" in path -> sub(""","randomSongs":{"song":${list(4) { song(it + 40) }}}""")
+            bigLibrary && "/rest/getArtists" in path -> sub(""","artists":{"index":[{"name":"A","artist":[${(0 until 260).joinToString(",") { """{"id":"ar$it","name":"${'A' + it / 10} Band $it","albumCount":1}""" }}]}]}""")
             "/rest/getArtists" in path -> sub(""","artists":{"index":[{"name":"T","artist":[{"id":"ar1","name":"Test Artist","albumCount":3}]}]}""")
             "/rest/getArtist?" in path -> sub(""","artist":{"id":"ar1","name":"Test Artist","album":${list(5, ::album)}}""")
             "/rest/ping" in path -> if ("u=bad" in path) """{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}""" else sub("")
@@ -114,7 +117,6 @@ class ScreensTest {
                 val from = path.substringAfter("&offset=").substringBefore("&").toInt(); val size = path.substringAfter("&size=").substringBefore("&").toInt()
                 sub(""","albumList2":{"album":[${(from until minOf(1300, from + size)).joinToString(",") { """{"id":"al$it","name":"${'A' + it * 25 / 1300} Record $it","artist":"Test Artist","coverArt":"al-$it","artistId":"ar1"}""" }}]}""")
             }
-            bigLibrary && "/rest/getArtists" in path -> sub(""","artists":{"index":[{"name":"A","artist":[${(0 until 260).joinToString(",") { """{"id":"ar$it","name":"${'A' + it / 10} Band $it","albumCount":1}""" }}]}]}""")
             dated && "type=byYear" in path -> {
                 val y = java.time.LocalDate.now().year
                 fun a(id: String, name: String, date: String, more: String = "") = """{"id":"$id","name":"$name","artist":"Test Artist","coverArt":"al-1","year":$y,"releaseDate":{$date}$more}"""
@@ -158,13 +160,13 @@ class ScreensTest {
             path.startsWith("/api/libraries?") || path == "/api/libraries" -> """{"libraries":[{"id":"l1","name":"Books","mediaType":"book"},{"id":"l2","name":"Podcasts","mediaType":"podcast"}]}"""
             "/api/me/items-in-progress" in path -> """{"libraryItems":[${books.mapIndexed { i, t -> book(i, t) }.joinToString(",")}]}"""
             path == "/api/me/listening-stats" -> {
-                val t = java.time.LocalDate.now()
+                val t = today
                 val days = listOf(0, 1, 2, 4, 5, 40, 41, 42, 43, 80, 120, 150, 200, 260, 300).joinToString(",") { "\"${t.minusDays(it.toLong())}\":${3000 + it * 97 % 9000}" }
                 """{"totalTime":1250000,"days":{$days},"items":{"b0":{"id":"b0","timeListening":90000,"mediaMetadata":{"title":"Dracula","authors":[{"name":"Bram Stoker"}]}},"b2":{"id":"b2","timeListening":30000,"mediaMetadata":{"title":"Treasure Island","authors":[{"name":"R. L. Stevenson"}]}}}}"""
             }
             "/api/me/stats/year/" in path -> if (emptyYear) """{"totalListeningTime":0}""" else """{"totalListeningTime":642000,"numBooksListened":7,"topAuthors":[{"name":"Bram Stoker","time":90000},{"name":"H. G. Wells","time":61000},{"name":"Mary Shelley","time":30000}],"topGenres":[{"genre":"Horror","time":120000},{"genre":"Adventure","time":60000}],"mostListenedNarrator":{"name":"Test Reader","time":88000},"mostListenedMonth":{"month":10,"time":90000},"numBooksFinished":3,"finishedBooksWithCovers":["b0"],"booksWithCovers":["b1","b3"]}"""
             path == "/api/items/batch/get" -> """{"libraryItems":[${books.mapIndexed { i, t -> book(i, t) }.joinToString(",")}]}"""
-            path == "/api/me" && finishedSome -> { val now = System.currentTimeMillis(); """{"mediaProgress":[{"libraryItemId":"b0","isFinished":true,"finishedAt":$now,"duration":56000,"episodeId":null},{"libraryItemId":"b1","isFinished":true,"finishedAt":${now - 86400000L},"duration":24000,"episodeId":null},{"libraryItemId":"b2","isFinished":true,"finishedAt":${now - 172800000L},"duration":25000,"episodeId":null},{"libraryItemId":"pod","isFinished":true,"finishedAt":$now,"episodeId":"e1"}]}""" }
+            path == "/api/me" && finishedSome -> { val now = today.atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli(); """{"mediaProgress":[{"libraryItemId":"b0","isFinished":true,"finishedAt":$now,"duration":56000,"episodeId":null},{"libraryItemId":"b1","isFinished":true,"finishedAt":${now - 86400000L},"duration":24000,"episodeId":null},{"libraryItemId":"b2","isFinished":true,"finishedAt":${now - 172800000L},"duration":25000,"episodeId":null},{"libraryItemId":"pod","isFinished":true,"finishedAt":$now,"episodeId":"e1"}]}""" }
             path == "/api/me" -> """{"mediaProgress":[{"libraryItemId":"b0","progress":0.44,"duration":56000,"currentTime":24800},{"libraryItemId":"b1","progress":0.66,"duration":24000,"currentTime":15900},{"libraryItemId":"b2","progress":0.28,"duration":25000,"currentTime":7000}],"bookmarks":[]}"""
             "/recent-episodes" in path -> """{"episodes":[{"id":"e1","libraryItemId":"pod","title":"Test Episode","duration":2880,"podcast":{"metadata":{"title":"Test Podcast"}}}]}"""
             manyBooks && "/api/libraries/l1/items" in path && "sort=media.metadata.title" in path -> {
@@ -291,7 +293,7 @@ class ScreensTest {
         assertTrue(ui.onAllNodes(hasText("Bram Stoker", substring = true)).fetchSemanticsNodes().isNotEmpty())
     }
     @Test fun yearlyReview() {
-        signIn(); finishedSome = true; val y = java.time.LocalDate.now().year
+        signIn(); finishedSome = true; val y = java.time.LocalDate.now().year - 1; today = java.time.LocalDate.of(y, 12, 15) // A whole year to look back on, whatever day the tests run.
         show(Nav().apply { switch(true); review = y }); wait("Next"); shot("review1")
         var n = 1
         while (ui.onAllNodes(hasText("Next")).fetchSemanticsNodes().isNotEmpty()) { ui.onNodeWithText("Next").performClick(); ui.waitForIdle(); n++; shot("review$n") }
@@ -786,7 +788,7 @@ class ScreensTest {
     private fun letter(c: String) { ui.onNode(androidx.compose.ui.test.hasContentDescription("Jump to $c")).performTouchInput { down(center); up() }; ui.waitForIdle() }
     @Test fun lettersInAlbums() {
         signIn(); bigLibrary = true; show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 1 }); wait("A Record 0"); until("every album") { (pageCache["every:null"] as? List<*>)?.size == 1300 }; ui.waitForIdle(); shot("albums-letters")
-        letter("M"); wait("M Record 624"); shot("albums-m"); letter("Y"); wait("Y Record 1299"); letter("#"); wait("A Record 0")
+        letter("M"); wait("M Record 624"); shot("albums-m"); letter("Y"); wait("Y Record 1248"); letter("Z"); wait("Y Record 1299"); letter("#"); wait("A Record 0")
     }
     @Test fun lettersInArtists() {
         signIn(); bigLibrary = true; show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 2 }); wait("A Band 0"); shot("artists-letters"); letter("Q"); wait("Q Band 160"); letter("Z"); wait("Z Band 259")
