@@ -108,6 +108,7 @@ private fun MusicRow(r: RowSpec, nav: Nav, music: Music, libs: List<Library>, se
             if (g.isEmpty()) return
             MainStage(r.title, g.map { it.name }) { nav.open(Source(Kind.GenreMix, it, it)) }
         }
+        Kind.ForYou -> ForYouRow(r.title, music, sel, w, nav)
         Kind.Favourites, Kind.Playlist -> {
             val songs = load("row:${s.kind}:${s.arg}") { if (s.kind == Kind.Favourites) music.api.starredSongs() else music.api.playlist(s.arg).second }.value.orEmpty()
             if (songs.isEmpty()) return

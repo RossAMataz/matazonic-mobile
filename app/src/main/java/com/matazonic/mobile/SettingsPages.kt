@@ -769,7 +769,10 @@ fun AboutScreen(nav: Nav) = SettingsPage("About", nav) {
     Section("App") { app.forEach { (a, b) -> Path(a, b) } }
     Section("Servers") { servers.forEach { (a, b) -> Path(a, b) } }
     Section("Sound") { sound.forEach { (a, b) -> Path(a, b) } }
+    var news by remember { mutableStateOf(false) }
+    if (news) NewsSheet(News.all) { news = false }
     Section(null) {
+        LinkRow("What's new", "What changed in this version and the one before") { news = true }
         LinkRow("Copy technical info", "Handy when reporting a problem. Leaves out your addresses and logins") {
             val t = (listOf("Matazonic Mobile") + (app + servers + sound).map { "${it.first}: ${it.second}" }).joinToString("\n")
             (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Matazonic", t))
