@@ -316,7 +316,7 @@ class ScreensTest {
         Layout.neonCovers = true; ui.waitUntil(5_000) { badges(Quality.Neon) > 0 }
         Layout.badges = false; ui.waitForIdle(); assertEquals(0, badges(Quality.Gold) + badges(Quality.Silver) + badges(Quality.Neon))
     }
-    @Test fun badgesOnTheHomeScreen() { signIn(); mixedQuality = true; show(); wait("Your mixes"); ui.onNodeWithText("Latest releases").performScrollTo(); ui.waitUntil(20_000) { badges(Quality.Gold) > 0 }; shot("badges-home") }
+    @Test fun badgesOnTheHomeScreen() { signIn(); mixedQuality = true; show(); wait("Your mixes"); wait("Latest releases"); ui.onNodeWithText("Latest releases").performScrollTo(); ui.waitUntil(20_000) { badges(Quality.Gold) > 0 }; shot("badges-home") }
     @Test fun badgesOnAnAlbum() { signIn(); mixedQuality = true; show(Nav().apply { go(Page.AlbumPage("al2", "Test Album 2")) }); wait("1.  Test Song 1"); assertEquals(4, badges(Quality.Silver)); shot("badges-album") }
     @Test fun badgeInThePlayer() {
         signIn(); fakeSong(); show(Nav().apply { playerOpen = true }); wait("Playing from"); assertEquals(0, badges(Quality.Gold))
@@ -788,14 +788,14 @@ class ScreensTest {
     private fun letter(c: String) { ui.onNode(androidx.compose.ui.test.hasContentDescription("Jump to $c")).performTouchInput { down(center); up() }; ui.waitForIdle() }
     @Test fun lettersInAlbums() {
         signIn(); bigLibrary = true; show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 1 }); wait("A Record 0"); until("every album") { (pageCache["every:null"] as? List<*>)?.size == 1300 }; ui.waitForIdle(); shot("albums-letters")
-        letter("M"); wait("M Record 624"); shot("albums-m"); letter("Y"); wait("Y Record 1248"); letter("Z"); wait("Y Record 1299"); letter("#"); wait("A Record 0")
+        letter("M"); wait("M Record 624"); shot("albums-m"); letter("Y"); wait("Y Record 1248"); letter("Z"); wait("Y Record 1299"); letter("numbers"); wait("A Record 0")
     }
     @Test fun lettersInArtists() {
         signIn(); bigLibrary = true; show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 2 }); wait("A Band 0"); shot("artists-letters"); letter("Q"); wait("Q Band 160"); letter("Z"); wait("Z Band 259")
     }
     @Test fun shortListsHaveNoLetters() { signIn(); show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 1 }); wait("Test Album 1"); until("loaded") { pageCache["every:null"] != null }; ui.waitForIdle(); ui.onNode(androidx.compose.ui.test.hasContentDescription("Jump to M")).assertDoesNotExist() }
     @Test fun latestReleasesGoByDate() {
-        signIn(); dated = true; show(); wait("Your mixes"); ui.onNodeWithText("Latest releases").performScrollTo(); wait("Autumn Album"); shot("home-latest")
+        signIn(); dated = true; show(); wait("Latest releases"); wait("Autumn Album"); ui.onNodeWithText("Autumn Album").performScrollTo(); shot("home-latest")
         val l = kotlinx.coroutines.runBlocking { Music(Session.api!!) { emptySet() }.latest(20) }.map { it.name }
         // The single is in there, an old album bought again isn't new, and a date that can't be right is left out.
         assertEquals(listOf("Autumn Album", "Spring Single"), l.take(2)); assertTrue("Bad Tags" !in l); assertTrue(l.indexOf("Old Album Again") > 1)
@@ -810,7 +810,7 @@ class ScreensTest {
         // Someone you already play isn't news.
         assertEquals(listOf("New Friend", "Another Friend"), got.filterIsInstance<Suggestion.Meet>().map { it.artist.name }); assertEquals("Goes with Lately 1", got.first { it is Suggestion.Meet }.why)
     }
-    @Test fun pickedForYouOnTheHomeScreen() { signIn(); listening = true; show(); wait("Picked for you"); ui.onNodeWithText("Picked for you").performScrollTo(); wait("Lately 1 mix"); wait("New Friend"); shot("home-picked") }
+    @Test fun pickedForYouOnTheHomeScreen() { signIn(); listening = true; show(); wait("Picked for you"); wait("Lately 1 mix"); ui.onNodeWithText("Lately 1 mix").performScrollTo(); wait("On repeat"); shot("home-picked") }
     @Test fun whatsNewShowsOnce() {
         assertTrue("A fresh install has nothing to compare", News.since(0, false).isEmpty()); assertEquals(listOf(36), News.since(0, true, 36).map { it.code }); assertEquals(listOf(36), News.since(35, true, 36).map { it.code }); assertTrue(News.since(36, true, 36).isEmpty())
         assertEquals("Every version needs its list of changes", BuildConfig.VERSION_CODE to BuildConfig.VERSION_NAME, News.all.first().let { it.code to it.name })
