@@ -59,6 +59,8 @@ data class Album(
     val types: List<String> = emptyList(),
     val compilation: Boolean = false,
     val starred: Boolean = false,
+    /** The day it came out, like 20261204. Zeros where the month or day isn't known. */
+    val released: Int = 0,
 )
 
 data class Song(
@@ -227,6 +229,29 @@ class Subsonic(
         p += extra
         return (call("getAlbumList2", p).optJSONObject("albumList2")?.optJSONArray("album") ?: JSONArray())
             .objects().map(::parseAlbum)
+    }
+
+    /**
+     * Every album in a library, or in all of them, by name. The first ones are handed over as soon as they're here. Libraries the
+     * profile can use are read one at a time, because their lists can't be joined up a page at a time.
+     */
+    suspend fun everyAlbum(folder: String?, soFar: suspend (List<Album>) -> Unit = {}): List<Album> = coroutineScope {
+        val all = LinkedHashMap<String, Album>()
+        for (f in if (folder != null) listOf(folder) else allowed.toList().ifEmpty { listOf(null) }) {
+            suspend fun page(at: Int) = albumList("alphabeticalByName", 500, f, at)
+            val first = page(0); first.forEach { all[it.id] = it }
+            if (first.isEmpty()) continue
+            soFar(all.values.toList())
+            // Some servers send fewer at a time than they're asked for, so it's only the end when nothing comes back.
+            var at = first.size; val step = first.size
+            while (true) {
+                val three = (0 until 3).map { i -> async { page(at + i * step) } }.awaitAll()
+                three.forEach { p -> p.forEach { all[it.id] = it } }
+                if (three.any { it.size < step }) break
+                at += 3 * step
+            }
+        }
+        all.values.toList()
     }
 
     suspend fun album(id: String): Pair<Album, List<Song>> {
@@ -537,6 +562,26 @@ class Music(val api: Subsonic, private val selected: () -> Set<String>) {
         }.take(size)
     }
 
+    /** Your newest music by the day it came out: albums, EPs and singles alike. */
+    suspend fun latest(size: Int, today: java.time.LocalDate = java.time.LocalDate.now()): List<Album> {
+        // The server only sorts by year, so this year and last are fetched whole and put in order here.
+        suspend fun years(from: Int, to: Int, folder: String?, most: Int): List<Album> {
+            val got = ArrayList<Album>()
+            while (got.size < most) { val p = api.albumList("byYear", 500, folder, got.size, listOf("fromYear" to "$from", "toYear" to "$to")); got += p; if (p.size < 500) break }
+            return got
+        }
+        val folders = selected().ifEmpty { api.allowed }.toList().ifEmpty { listOf(null) }
+        suspend fun across(from: Int, to: Int, most: Int) = coroutineScope { folders.map { async { years(from, to, it, most) } }.awaitAll() }.flatten()
+        val new = across(today.year + 1, today.year - 1, 3000)
+        val all = if (new.size >= size) new else new + across(today.year - 2, 0, size)
+        // Anything dated well into the future has a mistake in its tags.
+        val limit = today.plusDays(7).let { it.year * 10_000 + it.monthValue * 100 + it.dayOfMonth }
+        return all.distinctBy { it.id }.filter { it.released <= limit }.sortedWith(compareByDescending<Album> { it.released }.thenByDescending { it.created }).take(size)
+    }
+
+    /** Songs in the order you last played them. */
+    suspend fun lastPlayed(count: Int): List<SongStat> = api.songStats("playDate", "DESC", count, selected()).filter { it.playCount > 0 }
+
     /** Albums released between two years (e.g. a decade). */
     suspend fun albumsBetween(from: Int, to: Int, size: Int = 60): List<Album> =
         perLibrary { api.albumList("byYear", size, it, extra = listOf("fromYear" to "$from", "toYear" to "$to")) }
@@ -590,7 +635,14 @@ private fun parseAlbum(o: JSONObject) = Album(
     types = o.optJSONArray("releaseTypes")?.let { a -> (0 until a.length()).map(a::optString) } ?: emptyList(),
     compilation = o.optBoolean("isCompilation"),
     starred = o.has("starred"),
+    released = releaseDay(o),
 )
+
+/** When the music first came out, so a new copy of an old album doesn't count as new. */
+internal fun releaseDay(o: JSONObject): Int {
+    fun day(k: String) = o.optJSONObject(k)?.let { d -> d.optInt("year").takeIf { it > 0 }?.let { it * 10_000 + d.optInt("month") * 100 + d.optInt("day") } }
+    return day("originalReleaseDate") ?: day("releaseDate") ?: (o.optInt("year") * 10_000)
+}
 
 private fun parseSong(o: JSONObject) = Song(
     id = o.optString("id"),

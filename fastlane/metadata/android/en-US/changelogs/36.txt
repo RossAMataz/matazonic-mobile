@@ -1,0 +1,5 @@
+New
+- Picked for you: a row of artists, mixes and albums that go with what you've been playing
+- Latest releases: your newest albums, EPs and singles by the date they came out, in place of Recently added
+- A to Z letters beside Albums and Artists in your library
+- What's new: a list of changes, shown once after each update

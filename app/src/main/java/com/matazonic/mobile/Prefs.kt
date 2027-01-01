@@ -183,6 +183,8 @@ class Prefs(context: Context) {
     var updateWifi: Boolean get() = sp.getBoolean("updateWifi", true); set(v) = put("updateWifi", v)
     var updateNotify: Boolean get() = sp.getBoolean("updateNotify", true); set(v) = put("updateNotify", v)
 
+    /** The version whose list of changes has been seen, or 0. */
+    var seenVersion: Int get() = sp.getInt("seenVersion", 0); set(v) = put("seenVersion", v)
     var askedNotify: Boolean get() = sp.getBoolean("askedNotify", false); set(v) = put("askedNotify", v)
 
     /** The last book, ready to carry on with, and whether it was the last thing playing. */
@@ -247,7 +249,7 @@ class Prefs(context: Context) {
     fun signOut() = sp.edit().remove("museServer").remove("museAway").remove("museToken").remove("password").remove("user").remove("absToken").remove("absRefresh").remove("absUser").remove("libraries").remove("queue").remove("book").remove("bookPlaces").remove("lastBook").remove("recents").remove("away").remove("handoffNo").remove("keepAt").apply()
 
     private companion object {
-        val personal = setOf("museServer", "museAway", "museToken", "server", "away", "user", "password", "absServer", "absUser", "absToken", "absRefresh", "salt", "queue", "book", "bookPlaces", "lastBook", "problem", "castTvs", "recents", "libraries", "picture", "askedNotify", "offline", "seriesListen", "keepLists", "keepAt", "handoffNo", "sides", "lineUp")
+        val personal = setOf("museServer", "museAway", "museToken", "server", "away", "user", "password", "absServer", "absUser", "absToken", "absRefresh", "salt", "queue", "book", "bookPlaces", "lastBook", "problem", "castTvs", "recents", "libraries", "picture", "askedNotify", "seenVersion", "offline", "seriesListen", "keepLists", "keepAt", "handoffNo", "sides", "lineUp")
     }
 }
 

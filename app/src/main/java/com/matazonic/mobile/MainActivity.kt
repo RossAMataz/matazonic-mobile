@@ -251,6 +251,7 @@ private fun Shell(nav: Nav) {
     }
     SongMenu(nav)
     AlbumMenu(nav)
+    if (!nav.playerOpen) NewsOnce(ctx)
 }
 
 @Composable

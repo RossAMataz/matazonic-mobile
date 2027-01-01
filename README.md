@@ -24,8 +24,9 @@ These use made-up albums and accounts.
 
 - **Two home screens**: switch between Music and Audiobooks with one tap
 - **Music, audiobooks or both**: choose what you want the app for when you sign in, and only see that. Change it whenever you like in Settings → Accounts
+- **Picked for you**: a row of artists, mixes and albums that go with what you've been playing
 - **Your top 5**: your most played songs and albums, at the bottom of the music home screen
-- **Music**: library picker, genre mixes, recently added and played, playlists, favourites, search, artist and song mixes, queue, synced lyrics
+- **Music**: library picker, genre mixes, latest releases, recently played, playlists, favourites, search, artist and song mixes, queue, synced lyrics
 - **Import playlists**: paste or share a public playlist link from Spotify, YouTube Music, Deezer, Apple Music or TIDAL, or choose a CSV, TSV, M3U, XSPF or text file, and make the same playlist from your own songs, with its picture (Navidrome 0.61 or newer)
 - **Android Auto**: your music, playlists and audiobooks on the car screen, with voice requests (see [In the car](#in-the-car))
 - **Smart playlists** that fill themselves from rules you choose, such as favourites you haven't played for 6 months. Navidrome keeps them, so they show up on all your devices (Navidrome 0.61 or newer)
@@ -46,13 +47,13 @@ These use made-up albums and accounts.
 - **Landscape and tablet** layouts
 - **Home screen widgets** in 2×2, 4×2, 4×3 and 4×4, each with its own choice of eight styles: Classic, Sunset, Mixtape, Big cover, Record, Tile, Waveform and Gig ticket. Colours can follow the app, the album cover or your wallpaper
 - **Your audiobook library your way**: order by title, author, date added, release or length, with 2 to 5 covers across, and each series behind one cover if you like
-- **A to Z down the side** of All books, Series and Authors, to get to a name quickly
+- **A to Z down the side** of your albums, artists, books, series and authors, to get to a name quickly
 - **Your own layout**: reorder, hide and rename home rows, show what you played last or choose your own shortcuts, and add rows for an artist, genre, decade, library, playlist, author or series
 - **Sound**: 10-band equaliser with presets, AutoEQ headphone correction, bass and treble, crossfeed, stereo width, balance, mono, limiter, night mode, ReplayGain, fades, skip silence, speed and pitch, hi-res output, and Android 14 bit-perfect USB (experimental)
 - **Streaming**: original quality or converted, set separately for Wi-Fi and mobile data; cached so repeats use no data; sleep timer
 - **Play elsewhere**: send music and audiobooks to a TV running Matazonic, a Chromecast, Google TV or Google speaker, or a DLNA Wi-Fi speaker, and control them from the phone, its lock screen and its volume keys
 - **Themes**: Retro, Dark, Light, Cool, Warm, Glass, Suzi Mode, Spoti, Applify, Bhoys, Xmas, Loot Run, Red Dawn and Thorns & Stars, or your own picture, with your own main colour
-- **Updates itself** from this page, if you let it
+- **Updates itself** from this page, if you let it, and shows what's new the first time you open it afterwards
 
 ## Install
 

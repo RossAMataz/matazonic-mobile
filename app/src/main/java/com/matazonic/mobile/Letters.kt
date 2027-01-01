@@ -45,6 +45,12 @@ fun placeOf(letter: Char, names: List<String>): Int {
     return names.indexOfFirst { alphabet.indexOf(letterOf(it)) >= want }.takeIf { it >= 0 } ?: names.lastIndex
 }
 
+/** [placeOf] for every letter, in one go. */
+fun placesOf(names: List<String>): Map<Char, Int> {
+    val at = names.map { alphabet.indexOf(letterOf(it)) }
+    return alphabet.withIndex().associate { (want, c) -> c to (at.indexOfFirst { it >= want }.takeIf { it >= 0 } ?: names.lastIndex) }
+}
+
 /** Short lists are quicker without the letters. */
 fun needsLetters(names: List<String>) = names.size > 12 && names.map(::letterOf).toSet().size > 3
 
@@ -67,7 +73,9 @@ private fun BoxScope.Letters(names: List<String>, first: () -> Int, jump: suspen
     val haptic = LocalHapticFeedback.current
     var held by remember { mutableStateOf<Char?>(null) }
     val here by remember(names) { derivedStateOf { names.getOrNull(first())?.let(::letterOf) } }
-    fun go(c: Char) { scope.launch { jump(placeOf(c, names).coerceAtLeast(0)) } }
+    // Worked out once, so sliding stays smooth in a library of thousands.
+    val places = remember(names) { placesOf(names) }
+    fun go(c: Char) { scope.launch { jump(places.getValue(c).coerceAtLeast(0)) } }
     BoxWithConstraints(Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp).width(30.dp), contentAlignment = Alignment.Center) {
         val each = (maxHeight / alphabet.size).coerceAtMost(24.dp)
         Column(

@@ -52,6 +52,8 @@ class ScreensTest {
     private fun list(n: Int, f: (Int) -> String) = (1..n).joinToString(",", "[", "]") { f(it) }
     private fun book(i: Int, title: String) = """{"id":"b$i","mediaType":"book","media":{"duration":40000,"metadata":{"title":"$title","authorName":"Test Author $i"}}}"""
     private var finishedSome = false
+    /** The day it is on the pretend audiobook server. */
+    private var today = java.time.LocalDate.now()
     private var emptyYear = false
     private var mixedQuality = false
     private var manyBooks = false
@@ -67,6 +69,9 @@ class ScreensTest {
     private var smartLists = false
     private var muse = false
     private var museEmpty = false
+    private var bigLibrary = false
+    private var dated = false
+    private var listening = false
     private val sent = Collections.synchronizedList(mutableListOf<String>())
     private val chart get() = (listOf("Dracula" to "Bram Stoker", "Frankenstein" to "Test Author 3", "A Test Book With Quite a Long Name (Unabridged)" to "Someone New") + (4..25).map { "Chart Book $it" to if (it == 14) "Test Author 2" else "Chart Author $it" })
         .mapIndexed { i, (t, a) -> """{"id":"c$i","name":"$t","artistName":"$a","releaseDate":"2026-11-05","artworkUrl100":"${url()}/items/${i + 10}/cover/100x100bb.png","url":"https://books.apple.com/x","genres":[{"name":"Horror"},{"name":"Audiobooks"}]}""" }.joinToString(",", """{"feed":{"results":[""", "]}}")
@@ -103,10 +108,25 @@ class ScreensTest {
             "/rest/getSimilarSongs?" in path -> sub(""","similarSongs":{"song":${list(8) { song(it + 20) }}}""")
             oldPlays && path.startsWith("/api/song?") -> (1..12).joinToString(",", "[", "]") { """{"id":"o$it","title":"Old Song $it","artist":"Test Artist","album":"Test Album 1","albumId":"al$it","duration":200,"playCount":${90 - it},"playDate":"${java.time.OffsetDateTime.now().minusDays(if (it == 1) 2L else 200L + it * 30)}"}""" }
             oldPlays && "/rest/getRandomSongs" in path -> sub(""","randomSongs":{"song":${list(4) { song(it + 40) }}}""")
+            bigLibrary && "/rest/getArtists" in path -> sub(""","artists":{"index":[{"name":"A","artist":[${(0 until 260).joinToString(",") { """{"id":"ar$it","name":"${'A' + it / 10} Band $it","albumCount":1}""" }}]}]}""")
             "/rest/getArtists" in path -> sub(""","artists":{"index":[{"name":"T","artist":[{"id":"ar1","name":"Test Artist","albumCount":3}]}]}""")
             "/rest/getArtist?" in path -> sub(""","artist":{"id":"ar1","name":"Test Artist","album":${list(5, ::album)}}""")
             "/rest/ping" in path -> if ("u=bad" in path) """{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}""" else sub("")
             "/rest/getMusicFolders" in path -> sub(""","musicFolders":{"musicFolder":[{"id":"1","name":"Celtic"},{"id":"2","name":"Dance Collection"},{"id":"3","name":"Hi Res"},{"id":"4","name":"Soundtracks"},{"id":"5","name":"Xmas"}]}""")
+            bigLibrary && "type=alphabeticalByName" in path -> {
+                val from = path.substringAfter("&offset=").substringBefore("&").toInt(); val size = path.substringAfter("&size=").substringBefore("&").toInt()
+                sub(""","albumList2":{"album":[${(from until minOf(1300, from + size)).joinToString(",") { """{"id":"al$it","name":"${'A' + it * 25 / 1300} Record $it","artist":"Test Artist","coverArt":"al-$it","artistId":"ar1"}""" }}]}""")
+            }
+            dated && "type=byYear" in path -> {
+                val y = java.time.LocalDate.now().year
+                fun a(id: String, name: String, date: String, more: String = "") = """{"id":"$id","name":"$name","artist":"Test Artist","coverArt":"al-1","year":$y,"releaseDate":{$date}$more}"""
+                if ("offset=0&" !in "$path&") sub(""","albumList2":{"album":[]}""") else if ("fromYear=${y + 1}" in path) sub(""","albumList2":{"album":[${listOf(
+                    a("d1", "Spring Single", """"year":${y - 1},"month":3,"day":1""", ""","releaseTypes":["Single"]"""), a("d2", "Autumn Album", """"year":${y - 1},"month":10,"day":9"""),
+                    a("d3", "Bad Tags", """"year":${y + 1},"month":12,"day":31"""), a("d4", "Old Album Again", """"year":${y - 1},"month":11,"day":1""", ""","originalReleaseDate":{"year":1980}""")).joinToString(",")}]}""")
+                else sub(""","albumList2":{"album":${list(3, ::album)}}""")
+            }
+            listening && "_sort=playDate" in path -> (0 until 30).joinToString(",", "[", "]") { val a = it % 3 + 1; """{"id":"p$it","title":"Played $it","artist":"Lately $a","artistId":"ar5$a","album":"X","albumId":"al1","duration":200,"playCount":${6 - a},"playDate":"${java.time.Instant.now().minusSeconds(86_400L * (it + 1))}"}""" }
+            listening && "/rest/getArtistInfo2" in path && "id=ar51" in path -> sub(""","artistInfo2":{"similarArtist":[{"id":"ar52","name":"Lately 2"},{"id":"ar61","name":"New Friend"},{"id":"ar62","name":"Another Friend"}]}""")
             plays && "type=frequent" in path -> sub(""","albumList2":{"album":[${(1..8).joinToString(",") { album(it).dropLast(1) + ""","playCount":${if (it > 4) 0 else 300 - it * 31}}""" }}]}""")
             "/rest/getAlbumList2" in path -> sub(""","albumList2":{"album":${if ("offset=0" in path) list(12, ::album) else "[]"}}""")
             "/rest/getGenres" in path && everyGenre -> listOf("Hi Res", "Rock", "Pop", "Metal", "Hip Hop", "Now 90", "Country", "Christmas", "Dance", "Punk", "Folk", "Blues", "R&B", "Grunge", "Gospel").withIndex().joinToString(",", """{"subsonic-response":{"status":"ok","genres":{"genre":[""", "]}}}") { (i, g) -> """{"value":"$g","albumCount":${90 - i}}""" }
@@ -140,13 +160,13 @@ class ScreensTest {
             path.startsWith("/api/libraries?") || path == "/api/libraries" -> """{"libraries":[{"id":"l1","name":"Books","mediaType":"book"},{"id":"l2","name":"Podcasts","mediaType":"podcast"}]}"""
             "/api/me/items-in-progress" in path -> """{"libraryItems":[${books.mapIndexed { i, t -> book(i, t) }.joinToString(",")}]}"""
             path == "/api/me/listening-stats" -> {
-                val t = java.time.LocalDate.now()
+                val t = today
                 val days = listOf(0, 1, 2, 4, 5, 40, 41, 42, 43, 80, 120, 150, 200, 260, 300).joinToString(",") { "\"${t.minusDays(it.toLong())}\":${3000 + it * 97 % 9000}" }
                 """{"totalTime":1250000,"days":{$days},"items":{"b0":{"id":"b0","timeListening":90000,"mediaMetadata":{"title":"Dracula","authors":[{"name":"Bram Stoker"}]}},"b2":{"id":"b2","timeListening":30000,"mediaMetadata":{"title":"Treasure Island","authors":[{"name":"R. L. Stevenson"}]}}}}"""
             }
             "/api/me/stats/year/" in path -> if (emptyYear) """{"totalListeningTime":0}""" else """{"totalListeningTime":642000,"numBooksListened":7,"topAuthors":[{"name":"Bram Stoker","time":90000},{"name":"H. G. Wells","time":61000},{"name":"Mary Shelley","time":30000}],"topGenres":[{"genre":"Horror","time":120000},{"genre":"Adventure","time":60000}],"mostListenedNarrator":{"name":"Test Reader","time":88000},"mostListenedMonth":{"month":10,"time":90000},"numBooksFinished":3,"finishedBooksWithCovers":["b0"],"booksWithCovers":["b1","b3"]}"""
             path == "/api/items/batch/get" -> """{"libraryItems":[${books.mapIndexed { i, t -> book(i, t) }.joinToString(",")}]}"""
-            path == "/api/me" && finishedSome -> { val now = System.currentTimeMillis(); """{"mediaProgress":[{"libraryItemId":"b0","isFinished":true,"finishedAt":$now,"duration":56000,"episodeId":null},{"libraryItemId":"b1","isFinished":true,"finishedAt":${now - 86400000L},"duration":24000,"episodeId":null},{"libraryItemId":"b2","isFinished":true,"finishedAt":${now - 172800000L},"duration":25000,"episodeId":null},{"libraryItemId":"pod","isFinished":true,"finishedAt":$now,"episodeId":"e1"}]}""" }
+            path == "/api/me" && finishedSome -> { val now = today.atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli(); """{"mediaProgress":[{"libraryItemId":"b0","isFinished":true,"finishedAt":$now,"duration":56000,"episodeId":null},{"libraryItemId":"b1","isFinished":true,"finishedAt":${now - 86400000L},"duration":24000,"episodeId":null},{"libraryItemId":"b2","isFinished":true,"finishedAt":${now - 172800000L},"duration":25000,"episodeId":null},{"libraryItemId":"pod","isFinished":true,"finishedAt":$now,"episodeId":"e1"}]}""" }
             path == "/api/me" -> """{"mediaProgress":[{"libraryItemId":"b0","progress":0.44,"duration":56000,"currentTime":24800},{"libraryItemId":"b1","progress":0.66,"duration":24000,"currentTime":15900},{"libraryItemId":"b2","progress":0.28,"duration":25000,"currentTime":7000}],"bookmarks":[]}"""
             "/recent-episodes" in path -> """{"episodes":[{"id":"e1","libraryItemId":"pod","title":"Test Episode","duration":2880,"podcast":{"metadata":{"title":"Test Podcast"}}}]}"""
             manyBooks && "/api/libraries/l1/items" in path && "sort=media.metadata.title" in path -> {
@@ -227,7 +247,7 @@ class ScreensTest {
     }
     @Test fun discoverMovesDown() {
         val p = Session.prefs; val k = listOf(Kind.Shortcuts, Kind.Discover, Kind.Mixes, Kind.Forgotten, Kind.Newest); p.musicRows = Layout.encode(k.map { RowSpec(it.name, Source(it)) }); p.layoutVersion = 6; Layout.load()
-        assertEquals(listOf(Kind.Shortcuts, Kind.Mixes, Kind.Forgotten, Kind.Discover, Kind.Newest), Layout.music.map { it.source.kind })
+        assertEquals(listOf(Kind.Shortcuts, Kind.Mixes, Kind.ForYou, Kind.Forgotten, Kind.Discover, Kind.Released), Layout.music.map { it.source.kind })
         // Only the once: after that it stays where it's put.
         p.musicRows = Layout.encode(k.map { RowSpec(it.name, Source(it)) }); Layout.load(); assertEquals(k, Layout.music.map { it.source.kind })
         val d = Layout.musicDefault().filter { it.on }.map { it.source.kind }; assertEquals(d.indexOf(Kind.Forgotten) + 1, d.indexOf(Kind.Discover))
@@ -273,7 +293,7 @@ class ScreensTest {
         assertTrue(ui.onAllNodes(hasText("Bram Stoker", substring = true)).fetchSemanticsNodes().isNotEmpty())
     }
     @Test fun yearlyReview() {
-        signIn(); finishedSome = true; val y = java.time.LocalDate.now().year
+        signIn(); finishedSome = true; val y = java.time.LocalDate.now().year - 1; today = java.time.LocalDate.of(y, 12, 15) // A whole year to look back on, whatever day the tests run.
         show(Nav().apply { switch(true); review = y }); wait("Next"); shot("review1")
         var n = 1
         while (ui.onAllNodes(hasText("Next")).fetchSemanticsNodes().isNotEmpty()) { ui.onNodeWithText("Next").performClick(); ui.waitForIdle(); n++; shot("review$n") }
@@ -296,7 +316,7 @@ class ScreensTest {
         Layout.neonCovers = true; ui.waitUntil(5_000) { badges(Quality.Neon) > 0 }
         Layout.badges = false; ui.waitForIdle(); assertEquals(0, badges(Quality.Gold) + badges(Quality.Silver) + badges(Quality.Neon))
     }
-    @Test fun badgesOnTheHomeScreen() { signIn(); mixedQuality = true; show(); wait("Your mixes"); ui.onNodeWithText("Recently added").performScrollTo(); ui.waitUntil(20_000) { badges(Quality.Gold) > 0 }; shot("badges-home") }
+    @Test fun badgesOnTheHomeScreen() { signIn(); mixedQuality = true; show(); wait("Your mixes"); wait("Latest releases"); ui.onNodeWithText("Latest releases").performScrollTo(); ui.waitUntil(20_000) { badges(Quality.Gold) > 0 }; shot("badges-home") }
     @Test fun badgesOnAnAlbum() { signIn(); mixedQuality = true; show(Nav().apply { go(Page.AlbumPage("al2", "Test Album 2")) }); wait("1.  Test Song 1"); assertEquals(4, badges(Quality.Silver)); shot("badges-album") }
     @Test fun badgeInThePlayer() {
         signIn(); fakeSong(); show(Nav().apply { playerOpen = true }); wait("Playing from"); assertEquals(0, badges(Quality.Gold))
@@ -595,9 +615,9 @@ class ScreensTest {
         wait("4 found"); assertEquals(listOf("Flowdan", "Flowdan", "Flowdan feat. Guest", "Flowdan"), Importer.songs.map { it.artist }); Importer.reset()
     }
     @Test fun topFiveJoinsAnOldLayout() {
-        val p = Session.prefs; val old = listOf(RowSpec("a", Source(Kind.Newest)), RowSpec("b", Source(Kind.Random), on = false))
+        val p = Session.prefs; val old = listOf(RowSpec("a", Source(Kind.Newest), name = "Just in"), RowSpec("b", Source(Kind.Random), on = false))
         p.musicRows = Layout.encode(old); p.layoutVersion = 2; Layout.load()
-        assertEquals(listOf(RowSpec("MusicYear", Source(Kind.MusicYear))) + old + listOf(Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten, Kind.Discover).map { RowSpec(it.name, Source(it)) }, Layout.music)
+        assertEquals(listOf(Kind.ForYou, Kind.MusicYear).map { RowSpec(it.name, Source(it)) } + old + listOf(Kind.TopSongs, Kind.TopAlbums, Kind.Forgotten, Kind.Discover).map { RowSpec(it.name, Source(it)) }, Layout.music)
         Layout.save(false, old); Layout.load(); assertEquals(old, Layout.music)
     }
     @Test fun ownMixCovers() {
@@ -668,7 +688,7 @@ class ScreensTest {
         Layout.load()
         show(); wait("My artist"); wait("Metal mix"); shot("home-own")
         assertTrue(asked.any { "getArtist?" in it && "id=ar1" in it }); assertTrue(asked.any { "type=byGenre" in it && "genre=Rock" in it })
-        assertTrue(ui.onAllNodes(hasText("Recently added")).fetchSemanticsNodes().isEmpty())
+        assertTrue(ui.onAllNodes(hasText("Latest releases")).fetchSemanticsNodes().isEmpty())
     }
     @Test fun lastPlayedTiles() {
         signIn()
@@ -764,4 +784,38 @@ class ScreensTest {
         for (o in listOf("""{"any":[{"is":{"loved":true}}],"sort":"title","limit":5}""", """{"all":[{"is":{"comment":"x"}}],"sort":"title","limit":5}""", """{"all":[{"is":{"loved":true}}],"sort":"bpm","limit":5}""", """{"all":[{"is":{"playcount":4}}],"sort":"title","limit":5}""", """{"all":[{"is":{"loved":true}}],"sort":"title","limit":5,"order":"desc"}"""))
             assertEquals(o, null, SmartRules.of(org.json.JSONObject(o)))
     }
+
+    private fun letter(c: String) { ui.onNode(androidx.compose.ui.test.hasContentDescription("Jump to $c")).performTouchInput { down(center); up() }; ui.waitForIdle() }
+    @Test fun lettersInAlbums() {
+        signIn(); bigLibrary = true; show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 1 }); wait("A Record 0"); until("every album") { (pageCache["every:null"] as? List<*>)?.size == 1300 }; ui.waitForIdle(); shot("albums-letters")
+        letter("M"); wait("M Record 624"); shot("albums-m"); letter("Y"); wait("Y Record 1248"); letter("Z"); wait("Y Record 1299"); letter("numbers"); wait("A Record 0")
+    }
+    @Test fun lettersInArtists() {
+        signIn(); bigLibrary = true; show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 2 }); wait("A Band 0"); shot("artists-letters"); letter("Q"); wait("Q Band 160"); letter("Z"); wait("Z Band 259")
+    }
+    @Test fun shortListsHaveNoLetters() { signIn(); show(Nav().apply { tab(Tab.Library); libraryTab.intValue = 1 }); wait("Test Album 1"); until("loaded") { pageCache["every:null"] != null }; ui.waitForIdle(); ui.onNode(androidx.compose.ui.test.hasContentDescription("Jump to M")).assertDoesNotExist() }
+    @Test fun latestReleasesGoByDate() {
+        signIn(); dated = true; show(); wait("Latest releases"); wait("Autumn Album"); ui.onNodeWithText("Autumn Album").performScrollTo(); shot("home-latest")
+        val l = kotlinx.coroutines.runBlocking { Music(Session.api!!) { emptySet() }.latest(20) }.map { it.name }
+        // The single is in there, an old album bought again isn't new, and a date that can't be right is left out.
+        assertEquals(listOf("Autumn Album", "Spring Single"), l.take(2)); assertTrue("Bad Tags" !in l); assertTrue(l.indexOf("Old Album Again") > 1)
+        // With libraries picked, each is asked.
+        asked.clear(); kotlinx.coroutines.runBlocking { Music(Session.api!!) { setOf("1", "3") }.latest(20) }; for (f in listOf("1", "3")) assertTrue(asked.any { "type=byYear" in it && "musicFolderId=$f" in it })
+        ui.onNodeWithText("Latest releases").performClick(); wait("Spring Single"); wait("Latest releases"); shot("latest-page")
+    }
+    @Test fun pickedForYou() {
+        signIn(); show(); wait("Your mixes"); assertTrue("Nothing played, nothing to go on", ui.onAllNodes(hasText("Picked for you")).fetchSemanticsNodes().isEmpty())
+        listening = true; pageCache.clear(); val got = kotlinx.coroutines.runBlocking { Music(Session.api!!) { emptySet() }.pickedForYou() }
+        assertEquals("On repeat", 1, got.count { it is Suggestion.OnRepeat }); assertEquals(listOf("Lately 1", "Lately 2", "Lately 3"), got.filterIsInstance<Suggestion.Mix>().map { it.artist.name })
+        // Someone you already play isn't news.
+        assertEquals(listOf("New Friend", "Another Friend"), got.filterIsInstance<Suggestion.Meet>().map { it.artist.name }); assertEquals("Goes with Lately 1", got.first { it is Suggestion.Meet }.why)
+    }
+    @Test fun pickedForYouOnTheHomeScreen() { signIn(); listening = true; show(); wait("Picked for you"); wait("Lately 1 mix"); ui.onNodeWithText("Lately 1 mix").performScrollTo(); wait("On repeat"); shot("home-picked") }
+    @Test fun whatsNewShowsOnce() {
+        assertTrue("A fresh install has nothing to compare", News.since(0, false).isEmpty()); assertEquals(listOf(36), News.since(0, true, 36).map { it.code }); assertEquals(listOf(36), News.since(35, true, 36).map { it.code }); assertTrue(News.since(36, true, 36).isEmpty())
+        assertEquals("Every version needs its list of changes", BuildConfig.VERSION_CODE to BuildConfig.VERSION_NAME, News.all.first().let { it.code to it.name })
+        signIn(); Session.prefs.seenVersion = 35; show(); wait("What's new"); wait("Got it"); repeat(6) { Thread.sleep(150); ui.waitForIdle() }; ui.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/screens/whats-new.png")
+        ui.onNodeWithText("Got it").performClick(); until("closed") { Session.prefs.seenVersion == BuildConfig.VERSION_CODE }; ui.waitForIdle(); assertTrue(ui.onAllNodes(hasText("Got it")).fetchSemanticsNodes().isEmpty())
+    }
+    @Test fun lettersWorkedOutInOneGo() { val n = byLetter(listOf("Zed", "'Salem's Lot", "Émile", "10cc", "Abba", "The Wall")) { it }; val p = placesOf(n); alphabet.forEach { assertEquals("$it", placeOf(it, n), p[it]) } }
 }

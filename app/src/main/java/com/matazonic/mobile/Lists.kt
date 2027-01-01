@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -25,7 +26,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** The bar at the top of an inner page. */
 @Composable
@@ -238,6 +241,7 @@ fun FavouritesScreen(nav: Nav) {
 @Composable
 fun AlbumGrid(type: String, folder: String?, nav: Nav, genre: String? = null, from: Int? = null) {
     val api = Session.api ?: return
+    if (type == "alphabeticalByName") { EveryAlbum(folder, nav); return }
     val key = "grid:$type:$folder:$genre:$from"
     @Suppress("UNCHECKED_CAST")
     val list = remember(key) { mutableStateListOf<Album>().apply { addAll(pageCache[key] as? List<Album> ?: emptyList()) } }
@@ -249,6 +253,8 @@ fun AlbumGrid(type: String, folder: String?, nav: Nav, genre: String? = null, fr
         error = null
         try {
             val extra = if (genre != null) listOf("genre" to genre) else if (from != null) listOf("fromYear" to "$from", "toYear" to "${from + 9}") else emptyList()
+            // These are put in order on the phone, so they come all at once.
+            if (type == "released") { if (list.isEmpty()) { list.addAll(Music(api) { Session.prefs.libraries }.latest(200)); pageCache[key] = list.toList() }; end = true; return@LaunchedEffect }
             val more = api.albumList(type, 60, folder, list.size, extra).filter { n -> list.none { it.id == n.id } }
             // "Random" never runs out, so one screenful is enough.
             if (type == "random" && list.isNotEmpty()) end = true
@@ -264,6 +270,27 @@ fun AlbumGrid(type: String, folder: String?, nav: Nav, genre: String? = null, fr
             if (!end) item(span = { GridItemSpan(maxLineSpan) }) { LaunchedEffect(list.size) { want++ }; Spacer(Modifier.height(1.dp)) }
         }
     }
+}
+
+/** All the albums by name, with the letters down the side once they're all here. */
+@Composable
+private fun EveryAlbum(folder: String?, nav: Nav) {
+    val api = Session.api ?: return
+    var part by remember(folder) { mutableStateOf<List<Album>>(emptyList()) }
+    val l = load("every:$folder") { val all = api.everyAlbum(folder) { some -> withContext(Dispatchers.Main) { if (part.isEmpty()) part = some } }; withContext(Dispatchers.Default) { byLetter(all) { it.name } } }
+    val full = l.value
+    val grid: @Composable (androidx.compose.foundation.lazy.grid.LazyGridState, List<Album>, Modifier) -> Unit = { state, list, m ->
+        CoverGrid(state, m) { items(list, key = { it.id }) { a -> GridCard(api.coverUrl(a.coverArt), a.name, a.artist, badge = albumBadge(a), onLong = { albumMenu = a }) { nav.go(Page.AlbumPage(a.id, a.name)) } } }
+    }
+    val before = rememberLazyGridState()
+    if (full == null) { if (part.isEmpty()) Loaded(l) {} else grid(before, part, Modifier); return }
+    if (full.isEmpty()) { Note("Nothing here yet"); return }
+    // The full list may be in a slightly different order, so carry on from the album that was at the top.
+    val start = remember(full) { before.firstVisibleItemIndex.takeIf { it > 0 }?.let { part.getOrNull(it)?.id }?.let { id -> full.indexOfFirst { it.id == id } }?.coerceAtLeast(0) ?: 0 }
+    val state = rememberLazyGridState(start)
+    val names = remember(full) { full.map { it.name } }
+    val letters = remember(names) { needsLetters(names) }
+    Box(Modifier.fillMaxSize()) { grid(state, full, Modifier.padding(end = if (letters) 16.dp else 0.dp)); if (letters) Letters(names, state) }
 }
 
 // ---------------------------------------------------------------- search
@@ -333,8 +360,11 @@ private fun MusicLibrary(nav: Nav) {
             LazyColumn(contentPadding = PaddingValues(vertical = 10.dp)) { items(all, key = { it.id }) { p -> ItemRow(api.coverUrl(p.coverArt), p.name, if (p.id in smart) "Smart · fills itself" else "${p.songCount} songs") { nav.go(Page.PlaylistPage(p.id, p.name)) } } }
         } }
         1 -> AlbumGrid("alphabeticalByName", null, nav)
-        2 -> Loaded(load("artists") { api.artists() }, empty = "No artists yet") { all ->
-            LazyColumn(contentPadding = PaddingValues(vertical = 10.dp)) { items(all, key = { it.id }) { a -> ItemRow(api.coverUrl(a.coverArt), a.name, if (a.albumCount == 1) "1 album" else "${a.albumCount} albums", round = true) { nav.go(Page.ArtistPage(a.id, a.name)) } } }
+        2 -> Loaded(load("artists") { api.artists().let { a -> withContext(Dispatchers.Default) { byLetter(a) { it.name } } } }, empty = "No artists yet") { all ->
+            val names = remember(all) { all.map { it.name } }
+            val letters = remember(names) { needsLetters(names) }
+            val list = androidx.compose.foundation.lazy.rememberLazyListState()
+            Box(Modifier.fillMaxSize()) { LazyColumn(Modifier.fillMaxSize().padding(end = if (letters) 24.dp else 0.dp), list, contentPadding = PaddingValues(vertical = 10.dp)) { items(all, key = { it.id }) { a -> ItemRow(api.coverUrl(a.coverArt), a.name, if (a.albumCount == 1) "1 album" else "${a.albumCount} albums", round = true) { nav.go(Page.ArtistPage(a.id, a.name)) } } }; if (letters) Letters(names, list) }
         }
         else -> Loaded(load("genres") { api.genres() }, empty = "No genres yet") { all ->
             LazyColumn(contentPadding = PaddingValues(vertical = 10.dp)) { items(all, key = { it.name }) { g -> ItemRow(MixArt.forGenre(g.name), g.name, "${g.albumCount} albums") { nav.go(Page.Albums(g.name, "byGenre", genre = g.name)) } } }
